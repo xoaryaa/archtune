@@ -15,6 +15,7 @@ The main thing I've learned is that performance is much less predictable than "b
 
 ```text
 src/matmul.cpp            CPU tiled matmul (512×512, fp32)
+cpu_model/                cache simulator that replays the CPU matmul's memory accesses
 cuda/matmul_gpu.cu        9 CUDA GEMM kernels + cuBLAS baseline and correctness checks
 cuda/Makefile             build (ARCH=native, or e.g. sm_75 for a T4)
 cuda/profile.sh           Nsight Compute report + metrics CSV per kernel
@@ -48,6 +49,30 @@ Tile size 8 was fastest at 5.06 ms (≈53 GFLOP/s). The latency did not follow a
 I then changed the program to take the tile size as an argument (`./benchmarks/matmul 256`). In that version, tile size 256 gave the lowest latency, so the "best" tile size changed between the two versions.
 
 **Caveat on the cause.** In the current `src/matmul.cpp`, the command-line value goes through a `switch` that calls `benchmark<TILE>()`, so the inner loops are still compiled separately for each tile size, with the tile as a compile-time constant. That means the two versions do not differ in compile-time vs runtime specialization, and that can't be what explains the different best tile. The cause is still open. It could be differences between the two builds, or measurement noise (tile 32 has a 1.17 ms standard deviation). To actually test runtime specialization, the next step is a version where the tile is a plain `int` parameter, built and timed under identical conditions.
+
+### Does the cache explain it?
+
+`cpu_model/` is a small set-associative cache simulator (LRU, write-back, two levels). It replays the exact loop nest of `src/matmul.cpp` and splits L1 misses into cold, capacity and conflict. The table uses an M4 performance core's 128 KB L1D with 128-byte lines. Apple doesn't publish the associativity, so 8-way is my assumption.
+
+| Tile | Measured mean (ms) | Simulated L1 misses per 1000 FMA | of which conflict | same, rows padded to 544 floats |
+|---:|---:|---:|---:|---:|
+| 8   | 5.062  | 4.03  | 0%  | 4.03 |
+| 16  | 8.698  | 2.08  | 0%  | 2.08 |
+| 32  | 6.728  | 2.09  | 5%  | 1.63 |
+| 64  | 10.467 | 8.78  | 88% | 1.04 |
+| 128 | 11.211 | 31.74 | 98% | 0.73 |
+
+- **Tiles 64 and 128 fit in L1 by size but not by set.** A row of 512 floats is 2048 bytes, so rows of B that are 8 apart land in the same sets. A 128×128 tile is only 64 KB, but it needs 16 lines in each of the 32 sets it touches, and there are 8 ways. These are also the two slowest tiles I measured.
+- **Padding each row by 32 floats removes every conflict miss** in the model, and tile 128 goes from the most misses in the table to the fewest. I haven't timed the padded version on the M4 yet.
+- **L1 misses do not explain why tile 8 wins.** Tile 16 has half as many misses and was measured 1.7× slower. Something the model leaves out, such as vectorization of the short inner loop or prefetching, has to account for that.
+- **DRAM traffic isn't a factor at N=512.** All three matrices (3 MB) fit in the 16 MB L2, so every tile size has the same 24,576 L2 misses, all cold.
+
+```bash
+cd cpu_model
+make test                    # simulator checks
+make results                 # regenerate results/*.txt
+./tile_sweep 512 544         # N, row length; then L1 KB, ways, line, L2 KB, ways
+```
 
 ### Build and run
 
@@ -175,6 +200,9 @@ These are comparisons of trends, not matched experiments. The simulated runs use
 
 - **regtile:** fix the A-tile bank conflicts (e.g. by padding the shared-memory tile), then re-measure on the T4 and profile with Nsight.
 - **naive vs small tiles:** profile `naive` and `smem16` and compare L1/L2 hit rates, to test why small tiles barely help.
+- **CPU conflict misses:** time the matmul on the M4 with padded rows, to check the cache model's prediction for tiles 64 and 128.
 - **CPU:** write a true runtime-tile version (the tile as a plain `int`), build both versions with identical flags, and compare their timings and assembly.
 - **Closing the gap to cuBLAS:** vectorized `float4` loads and double buffering, then a tensor-core (WMMA, FP16/BF16) version.
 - **Matched comparison:** run the simulator and the T4 at the same N, to compare simulator and hardware like for like.
+
+The longer plan is in [ROADMAP.md](ROADMAP.md).

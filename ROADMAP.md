@@ -1,0 +1,48 @@
+# Roadmap
+
+One workload, matrix multiply, followed down through the stack: CPU core, memory system, GPU, and finally the hardware that does the multiply-adds. Each step is a model or a piece of hardware small enough to read in one sitting, with tests.
+
+## CPU memory hierarchy
+
+- [x] set-associative cache model with cold / capacity / conflict misses, driven by the matmul trace
+- [ ] pack the B tile into a contiguous buffer, in the model and in `src/`, and compare with row padding
+- [ ] stride and next-line prefetchers: coverage, accuracy, and which tile sizes they help
+- [ ] TLB and page-table walk model: 4 KB vs 16 KB vs 2 MB pages
+- [ ] replacement policies: LRU vs tree-PLRU vs RRIP
+- [ ] DRAM model: banks, row-buffer hits, open vs closed page
+
+## CPU core
+
+- [ ] 5-stage pipeline timing model: hazards, forwarding, load-use stalls on the matmul inner loop
+- [ ] branch predictors: bimodal, gshare, and a small TAGE on tiled-loop branches
+- [ ] out-of-order core model: ROB, issue width, MSHRs, and what limits the FMA loop
+- [ ] true runtime-tile version of the CPU matmul, compared with the template version in timing and assembly
+- [ ] register-blocked SIMD microkernel
+
+## Multicore and SoC
+
+- [ ] MESI coherence for multithreaded matmul, including false sharing on C
+- [ ] interconnect model: shared bus vs crossbar vs mesh under matmul traffic
+- [ ] shared memory bandwidth contention between a CPU and a GPU client
+
+## GPU
+
+- [ ] T4 roofline from the measured results: which kernels are memory-bound
+- [ ] coalescing model: transactions per warp for `naive` and `naive_uncoalesced`
+- [ ] SIMT model: warp scheduling (round-robin vs greedy-then-oldest) and divergence
+- [ ] shared-memory bank conflict model for `regtile`, and a padding fix
+- [ ] re-measure the fixed `regtile` on the T4 (needs a GPU)
+
+## Digital design and verification
+
+- [ ] SystemVerilog MAC unit with a self-checking testbench
+- [ ] parameterized synchronous FIFO with assertions and randomized stimulus
+- [ ] 4x4 systolic array, checked bit-exact against a C++ golden model
+- [ ] direct-mapped cache controller FSM, checked against the cache model
+- [ ] functional coverage and a regression script for all testbenches
+
+## Power and performance
+
+- [ ] energy per FMA: register, L1, L2 and DRAM access counts from the cache model
+- [ ] DVFS model: best frequency for a memory-bound vs a compute-bound kernel
+- [ ] INT8 matmul: accuracy, bandwidth and energy against fp32
