@@ -1,0 +1,10 @@
+sm_75, nvcc 12.0.140, static instruction counts
+
+| kernel | 1-word loads | 4-word loads | FMAs | loads per FMA |
+|---|---:|---:|---:|---:|
+| regtile<128,128,8,8,8,0> | 0 | 32 | 512 | 0.062 |
+| regtile<128,128,8,8,8,4> | 0 | 32 | 512 | 0.062 |
+| smem<16> | 16 | 4 | 16 | 1.250 |
+| smem<32> | 32 | 8 | 32 | 1.250 |
+| smem<8> | 24 | 6 | 24 | 1.250 |
+| smem_rt | 62 | 0 | 31 | 2.000 |

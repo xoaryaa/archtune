@@ -30,7 +30,7 @@ ORDER = [
     "naive_uncoalesced", "naive",
     "smem8", "smem16", "smem32",
     "smem_rt8", "smem_rt16", "smem_rt32",
-    "regtile",
+    "regtile", "regtile_pad",
 ]
 
 

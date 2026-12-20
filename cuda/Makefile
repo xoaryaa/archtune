@@ -5,7 +5,7 @@ ARCH ?= native
 NVCC ?= nvcc
 NVCCFLAGS = -O3 -std=c++17 -arch=$(ARCH) -lineinfo
 
-matmul_gpu: matmul_gpu.cu
+matmul_gpu: matmul_gpu.cu smem_layout.hpp
 	$(NVCC) $(NVCCFLAGS) -o $@ $< -lcublas
 
 clean:

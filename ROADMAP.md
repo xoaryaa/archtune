@@ -30,8 +30,8 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 - [ ] T4 roofline from the measured results: which kernels are memory-bound
 - [ ] coalescing model: transactions per warp for `naive` and `naive_uncoalesced`
 - [ ] SIMT model: warp scheduling (round-robin vs greedy-then-oldest) and divergence
-- [ ] shared-memory bank conflict model for `regtile`, and a padding fix
-- [ ] re-measure the fixed `regtile` on the T4 (needs a GPU)
+- [x] shared-memory bank conflict model for `regtile`, and a padding fix
+- [ ] measure `regtile_pad` against `regtile` on the T4 (needs a GPU)
 
 ## Digital design and verification
 

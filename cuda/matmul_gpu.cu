@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include "smem_layout.hpp"
+
 
 // ============================================================
 // GPU matrix multiplication: C = A * B (row-major, N x N, fp32)
@@ -31,6 +33,7 @@
 //   smem<TILE>         shared-memory tiling, TILE known at compile time
 //   smem_rt            shared-memory tiling, tile only known at runtime
 //   regtile            2D block tiling + 8x8 outputs per thread in registers
+//   regtile_pad        regtile with its shared-memory tiles padded
 //   cublas             vendor baseline (also the correctness reference)
 //
 // Building with -DARCHTUNE_SIM targets the GPGPU-Sim / Accel-Sim
@@ -235,9 +238,14 @@ __global__ void matmul_smem_rt(
 // from 1 FMA/load (smem kernel) to TM*TN/(TM+TN) = 4 FMA/load.
 //
 // Requires N to be a multiple of BM and BN (no bounds checks).
+//
+// PAD is the shared-memory padding in words (see smem_layout.hpp).
+// Without it both tiles have bank conflicts, because the lanes of a
+// warp read A 64 words apart, and B 8 words apart across a whole
+// 128-word row. gpu_model/ counts them.
 // ============================================================
 
-template <int BM, int BN, int BK, int TM, int TN>
+template <int BM, int BN, int BK, int TM, int TN, int PAD>
 __global__ void __launch_bounds__((BM * BN) / (TM * TN))
 matmul_regtile(
     const float* __restrict__ A,
@@ -247,8 +255,8 @@ matmul_regtile(
 ) {
     constexpr int NUM_THREADS = (BM * BN) / (TM * TN);
 
-    __shared__ float As[BM * BK];
-    __shared__ float Bs[BK * BN];
+    __shared__ float As[smem_slot(BM * BK, PAD)];
+    __shared__ float Bs[smem_slot(BK * BN, PAD)];
 
     // Which TM x TN piece of the block tile this thread owns
     const int threadRow = threadIdx.x / (BN / TN);
@@ -277,13 +285,13 @@ matmul_regtile(
 
         #pragma unroll
         for (int off = 0; off < BM; off += STRIDE_A) {
-            As[(innerRowA + off) * BK + innerColA] =
+            As[smem_slot((innerRowA + off) * BK + innerColA, PAD)] =
                 A[(innerRowA + off) * N + innerColA];
         }
 
         #pragma unroll
         for (int off = 0; off < BK; off += STRIDE_B) {
-            Bs[(innerRowB + off) * BN + innerColB] =
+            Bs[smem_slot((innerRowB + off) * BN + innerColB, PAD)] =
                 B[(innerRowB + off) * N + innerColB];
         }
 
@@ -297,12 +305,12 @@ matmul_regtile(
 
             #pragma unroll
             for (int i = 0; i < TM; i++) {
-                regA[i] = As[(threadRow * TM + i) * BK + k];
+                regA[i] = As[smem_slot(threadRow * TM * BK, i * BK + k, PAD)];
             }
 
             #pragma unroll
             for (int j = 0; j < TN; j++) {
-                regB[j] = Bs[k * BN + threadCol * TN + j];
+                regB[j] = Bs[smem_slot(threadCol * TN, k * BN + j, PAD)];
             }
 
             #pragma unroll
@@ -331,6 +339,7 @@ constexpr int RT_BN = 128;
 constexpr int RT_BK = 8;
 constexpr int RT_TM = 8;
 constexpr int RT_TN = 8;
+constexpr int RT_PAD = 4;  // only for regtile_pad
 
 
 // ============================================================
@@ -615,7 +624,13 @@ int main(int argc, char* argv[]) {
         {"regtile", [&]() {
             dim3 grid(N / RT_BN, N / RT_BM);
             dim3 block((RT_BM * RT_BN) / (RT_TM * RT_TN));
-            matmul_regtile<RT_BM, RT_BN, RT_BK, RT_TM, RT_TN><<<grid, block>>>(dA, dB, dC, N);
+            matmul_regtile<RT_BM, RT_BN, RT_BK, RT_TM, RT_TN, 0><<<grid, block>>>(dA, dB, dC, N);
+        }, regtile_ok},
+
+        {"regtile_pad", [&]() {
+            dim3 grid(N / RT_BN, N / RT_BM);
+            dim3 block((RT_BM * RT_BN) / (RT_TM * RT_TN));
+            matmul_regtile<RT_BM, RT_BN, RT_BK, RT_TM, RT_TN, RT_PAD><<<grid, block>>>(dA, dB, dC, N);
         }, regtile_ok},
     };
 

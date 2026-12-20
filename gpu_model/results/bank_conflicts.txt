@@ -1,0 +1,27 @@
+| log | shared-memory insts, model | simulator | conflict cycles, model | simulator | |
+|---|---:|---:|---:|---:|---|
+| SM75_RTX2060/N256/regtile.log | 4456448 | 4456448 | 262144 | 262144 | match |
+| SM75_RTX2060/N256/smem16.log | 35651584 | 35651584 | 0 | 0 | match |
+| SM75_RTX2060/N256/smem32.log | 34603008 | 34603008 | 0 | 0 | match |
+| SM75_RTX2060/N256/smem_rt16.log | 35651584 | 35651584 | 0 | 0 | match |
+| SM75_RTX2060/N256/smem_rt32.log | 34603008 | 34603008 | 0 | 0 | match |
+| SM7_QV100/N128/regtile.log | 557056 | 557056 | 32768 | 32768 | match |
+| SM7_QV100/N128/smem16.log | 4456448 | 4456448 | 0 | 0 | match |
+| SM7_QV100/N128/smem32.log | 4325376 | 4325376 | 0 | 0 | match |
+| SM7_QV100/N128/smem8.log | 4718592 | 4718592 | 0 | 0 | match |
+| SM7_QV100/N128/smem_rt16.log | 4456448 | 4456448 | 0 | 0 | match |
+| SM7_QV100/N128/smem_rt32.log | 4325376 | 4325376 | 0 | 0 | match |
+| SM7_QV100/N128/smem_rt8.log | 4718592 | 4718592 | 0 | 0 | match |
+| SM7_QV100/N64/smem32.log | 540672 | 540672 | 0 | 0 | match |
+
+regtile, one warp, one step of the k loop (8 values of k), in shared-memory cycles:
+
+| pad (words) | load width (words) | accesses | writes | read A | read B | total | of which conflicts |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 1 | 136 | 8 | 128 | 256 | 392 | 256 |
+| 0 | 4 | 40 | 8 | 32 | 64 | 104 | 64 |
+| 1 | 1 | 136 | 8 | 64 | 64 | 136 | 0 |
+| 4 | 1 | 136 | 8 | 64 | 128 | 200 | 64 |
+| 4 | 4 | 40 | 8 | 16 | 32 | 56 | 16 |
+
+FMAs in the same step: 512 per warp, 256 cycles at 2 warps per cycle

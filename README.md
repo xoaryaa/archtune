@@ -16,12 +16,14 @@ The main thing I've learned is that performance is much less predictable than "b
 ```text
 src/matmul.cpp            CPU tiled matmul (512×512, fp32)
 cpu_model/                cache simulator that replays the CPU matmul's memory accesses
-cuda/matmul_gpu.cu        9 CUDA GEMM kernels + cuBLAS baseline and correctness checks
+cuda/matmul_gpu.cu        10 CUDA GEMM kernels + cuBLAS baseline and correctness checks
+cuda/smem_layout.hpp      shared-memory padding, used by the kernels and by gpu_model/
 cuda/Makefile             build (ARCH=native, or e.g. sm_75 for a T4)
 cuda/profile.sh           Nsight Compute report + metrics CSV per kernel
 cuda/sim/run_sim.sh       run kernels on GPGPU-Sim inside the Accel-Sim container
 cuda/sim/parse_sim.py     turn simulator logs into a table
 cuda/sim/out/             raw simulator logs (RTX 2060 and V100 configs)
+gpu_model/                shared-memory bank conflict model, checked against the simulator logs
 ```
 
 ---
@@ -83,9 +85,9 @@ clang++ -O3 -std=c++17 src/matmul.cpp -o benchmarks/matmul   # use the same flag
 
 ---
 
-## 2. CUDA: nine GEMM kernels
+## 2. CUDA: ten GEMM kernels
 
-`cuda/matmul_gpu.cu` implements the kernels below. On a real GPU, every result is checked against cuBLAS, and cuBLAS itself is spot-checked against a CPU double-precision dot product. Inputs are random in [-1, 1].
+`cuda/matmul_gpu.cu` implements the kernels below. On a GPU, every result is checked against cuBLAS, and cuBLAS itself is spot-checked against a CPU double-precision dot product. Inputs are random in [-1, 1].
 
 | kernel | idea |
 |---|---|
@@ -94,6 +96,7 @@ clang++ -O3 -std=c++17 src/matmul.cpp -o benchmarks/matmul   # use the same flag
 | `smem8/16/32` | shared-memory tiling, tile size as a **template parameter** (compile time) |
 | `smem_rt8/16/32` | the same kernel with the tile size taken from `blockDim` (**runtime**) |
 | `regtile` | 128×128 block tile, BK=8, each thread computes 8×8 outputs held in registers |
+| `regtile_pad` | `regtile` with padded shared-memory tiles (new, not run on a GPU or in the simulator yet, see section 5) |
 | `cublas` | vendor baseline |
 
 The `smem` vs `smem_rt` pair is a direct test of compile-time vs runtime tile size on the GPU, where the template version really does fix the loop bounds at compile time.
@@ -143,7 +146,7 @@ What this shows:
 | SM throughput | 75% of peak |
 | memory throughput | 75% of peak |
 
-Occupancy and bank conflicts are not what limits `smem32`. The profile is consistent with a heavy load of shared-memory instructions, since each FMA needs two shared-memory reads. That is exactly what register tiling reduces, and `regtile` is the next row up in the table.
+Occupancy and bank conflicts are not what limits `smem32`. The profile is consistent with a heavy load of shared-memory instructions, with 1.25 shared-memory loads per FMA in the machine code (see section 5). That is exactly what register tiling reduces, to 0.06, and `regtile` is the next row up in the table.
 
 Nsight locks GPU clocks while profiling, so its kernel duration (42 ms) is longer than the event-timed median (22.4 ms). Use the event timings for speed and Nsight for the reasons behind it.
 
@@ -176,7 +179,7 @@ What this shows:
 
 - **Shared-memory tiling: 3.2× fewer cycles** than naive (`smem32`).
 - **Runtime tile sizes take 8–12% more cycles** (tile 32: 8%, tile 16: 12%), despite *higher* IPC. They execute more instructions, the index math and loop overhead that the template versions unroll away.
-- **`regtile` is starved at this size.** 128×128 block tiles over a 256×256 matrix give only 4 blocks for 30 SMs, hence 25% occupancy. It also shows 262K shared-memory bank conflicts on its A-tile reads.
+- **`regtile` is starved at this size.** 128×128 block tiles over a 256×256 matrix give only 4 blocks for 30 SMs, hence 25% occupancy. It also shows 262K shared-memory bank conflicts. I first put these down to the A-tile reads, but three quarters of them are on B (section 5).
 - A V100 run at N=128 showed the coalescing effect: `naive_uncoalesced` took **4.0× more cycles** than `naive` (142K vs 36K).
 
 The simulator preloads copied data into L2, and at these sizes the matrices fit in L2, so L2 accesses are the useful traffic measure here, not DRAM traffic.
@@ -194,11 +197,37 @@ The simulator preloads copied data into L2, and at these sizes the matrices fit 
 
 These are comparisons of trends, not matched experiments. The simulated runs used small matrices (N=256 and N=128) and different GPU models (RTX 2060, V100), because cycle-level simulation is slow. The direction of each effect held on real hardware, but the sizes did not. The simulator overstated the benefit of shared-memory tiling, understated the costs of uncoalesced access and runtime tile sizes, and could not show `regtile`'s real performance at a size it could afford to run.
 
+### Bank conflicts: the simulator runs a different program
+
+`gpu_model/` replays the shared-memory index math of the tiled kernels, warp by warp, and counts how many lanes want different words from the same one of the 32 banks. It reproduces the instruction and conflict counters of all 13 simulator logs of tiled kernels exactly, including the 262,144 conflicts of `regtile`.
+
+But GPGPU-Sim executes PTX, where each of these loads reads one float. For a real GPU, `ptxas` merges four neighbouring loads into one 16-byte load when it can prove the address is aligned. Both cases for `regtile`, per warp and per 8 values of k, in modelled cycles the shared-memory unit is busy:
+
+| padding | as simulated (1-word loads) | as compiled for the T4 (4-word loads) |
+|---|---:|---:|
+| none (`regtile`) | 392 | 104 |
+| 1 word after every 32 | 136 | can't be aligned |
+| 4 words after every 32 (`regtile_pad`) | 200 | **56** |
+
+- **The conflicts are mostly on B.** A warp reads B 8 words apart across a whole 128-word row, so 4 words land in each bank it uses. On A it is only 2. Padding just A, which was my plan, would have left 75% of them.
+- **The best padding in the simulator is the wrong one for the GPU.** One word removes every conflict for 1-word loads, but it breaks the 16-byte alignment. Four words keep all 32 wide loads.
+- **I expect a small gain on the T4.** The same step has 512 FMAs per warp, which is 256 cycles on an SM with 64 FP32 lanes. Shared memory needs more than that as simulated (392), but less as compiled (104), even without padding.
+- **It may also be part of why runtime tiles cost more on the T4.** `smem32` compiles to 1.25 shared-memory loads per FMA and `smem_rt` to 2, because only the compile-time version gets wide loads. In PTX both do 2, so the simulator can't see this.
+
+The model counts bank cycles, not run time, and it assumes a 4-word load follows the same one-word-per-bank rule. The load widths come from nvcc 12.0, which may not be the version that built the T4 binary.
+
+```bash
+cd gpu_model
+make test                    # unit tests + comparison with the simulator logs
+make results                 # regenerate results/bank_conflicts.txt
+make sass                    # load widths from the machine code (needs nvcc, not a GPU)
+```
+
 ---
 
 ## 6. Next steps
 
-- **regtile:** fix the A-tile bank conflicts (e.g. by padding the shared-memory tile), then re-measure on the T4 and profile with Nsight.
+- **regtile:** run `regtile_pad` on the T4 and profile both versions with Nsight, to check the prediction that bank conflicts cost little there.
 - **naive vs small tiles:** profile `naive` and `smem16` and compare L1/L2 hit rates, to test why small tiles barely help.
 - **CPU conflict misses:** time the matmul on the M4 with padded rows, to check the cache model's prediction for tiles 64 and 128.
 - **CPU:** write a true runtime-tile version (the tile as a plain `int`), build both versions with identical flags, and compare their timings and assembly.
