@@ -1,0 +1,16 @@
+runs that fail, out of 10 seeds
+
+| bug | uniform | full |
+|---|---:|---:|
+| none (correct design) | 0 | 0 |
+| a is read as unsigned | 10 | 10 |
+| product is 15 bits instead of 16 | 10 | 10 |
+| accumulator is 27 bits instead of 32 | 0 | 10 |
+| accumulator is 24 bits instead of 32 | 0 | 10 |
+| in_first is ignored | 10 | 10 |
+| in_first only works right after in_last | 10 | 10 |
+| gaps are not ignored | 10 | 10 |
+| in_last counts even when in_valid is low | 10 | 10 |
+| out_valid is one cycle early | 10 | 10 |
+| reset misses the stage 1 valid bit | 0 | 10 |
+| reset misses out_valid | 4 | 10 |

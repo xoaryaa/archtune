@@ -1,0 +1,5 @@
+mac, ACC_W = 32, test = full
+  uniform random, up to k = 4096         largest |sum| = 1033973, needs 21 bits
+  k = 4096, worst case in [-127, 127]    largest |sum| = 66064384, needs 27 bits
+  k = 4096, worst case in [-128, 127]    largest |sum| = 67108864, needs 28 bits
+  3681 results checked, 0 coverage bins missed, 0 errors

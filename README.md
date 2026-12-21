@@ -1,6 +1,6 @@
 # ArchTune
 
-ArchTune is a study of how implementation choices in matrix multiplication interact with the hardware underneath them: cache tiling on a CPU, then nine CUDA GEMM kernels run on a real NVIDIA GPU and on a cycle-level GPU simulator.
+ArchTune is a study of how implementation choices in matrix multiplication interact with the hardware underneath them: cache tiling on a CPU, then nine CUDA GEMM kernels run on a real NVIDIA GPU and on a cycle-level GPU simulator. It now also goes down to the hardware that does the multiply-adds.
 
 The main thing I've learned is that performance is much less predictable than "better locality = faster", and that a simulator and real silicon can disagree about how much an optimization is worth.
 
@@ -24,6 +24,7 @@ cuda/sim/run_sim.sh       run kernels on GPGPU-Sim inside the Accel-Sim containe
 cuda/sim/parse_sim.py     turn simulator logs into a table
 cuda/sim/out/             raw simulator logs (RTX 2060 and V100 configs)
 gpu_model/                shared-memory bank conflict model, checked against the simulator logs
+rtl/                      SystemVerilog int8 multiply-accumulate unit and its testbench
 ```
 
 ---
@@ -225,7 +226,34 @@ make sass                    # load widths from the machine code (needs nvcc, no
 
 ---
 
-## 6. Next steps
+## 6. In hardware: an int8 MAC
+
+`rtl/mac.sv` is the inner loop of the matmul as a circuit: a two-stage pipeline that takes one int8 pair per cycle and returns the int32 dot product two cycles after the last pair. Integers make this simple. The feedback loop is a single adder, so the next pair can always be added on the next cycle. An fp32 adder usually takes several cycles, which is why fast fp32 loops keep several partial sums.
+
+**How wide does the accumulator have to be?** From the testbench at k = 4096, the largest N in section 3:
+
+| data | largest sum (absolute) | bits needed |
+|---|---:|---:|
+| uniform random int8 | 1,033,973 | 21 |
+| worst case, values in [-127, 127] | 66,064,384 | 27 |
+| worst case, values in [-128, 127] | 67,108,864 | 28 |
+
+- **Leaving out -128 saves a bit.** (-128)² × 4096 is exactly 2^26, one more than a 27-bit accumulator can hold.
+- **Random tests can't tell a 24-bit accumulator from a 32-bit one.** I put 11 bugs into the MAC, one at a time, and ran each with 10 seeds. Uniform random data never caught an accumulator cut to 27 or even 24 bits. The directed worst cases caught both every time.
+- **The bugs also found a hole in my testbench.** A missing reset on the first stage passed every test at first, because I never held `in_valid` high during reset. With that case added, all 11 bugs are caught on all 10 seeds.
+
+The testbench predicts the value and the cycle of every result from the input pins, and fails if a coverage bin is never hit. This is simulation only. I haven't synthesized the MAC, so I can't say anything about its area or clock speed yet.
+
+```bash
+cd rtl
+make test                    # lint + testbench at 32, 28 and 20 bits (needs Verilator 5)
+make mutants                 # the injected bugs, takes a few minutes
+make results                 # regenerate results/*.txt
+```
+
+---
+
+## 7. Next steps
 
 - **regtile:** run `regtile_pad` on the T4 and profile both versions with Nsight, to check the prediction that bank conflicts cost little there.
 - **naive vs small tiles:** profile `naive` and `smem16` and compare L1/L2 hit rates, to test why small tiles barely help.

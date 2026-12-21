@@ -7,3 +7,4 @@ cpu_model/tile_sweep
 cpu_model/test_cache_sim
 gpu_model/bank_conflicts
 gpu_model/test_smem_banks
+rtl/build/

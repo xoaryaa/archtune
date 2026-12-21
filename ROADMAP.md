@@ -35,7 +35,8 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 
 ## Digital design and verification
 
-- [ ] SystemVerilog MAC unit with a self-checking testbench
+- [x] SystemVerilog int8 MAC unit with a self-checking testbench and injected bugs
+- [ ] synthesize the MAC with Yosys: area against accumulator width, wrapping vs saturating
 - [ ] parameterized synchronous FIFO with assertions and randomized stimulus
 - [ ] 4x4 systolic array, checked bit-exact against a C++ golden model
 - [ ] direct-mapped cache controller FSM, checked against the cache model
