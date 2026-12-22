@@ -21,7 +21,8 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 
 ## Multicore and SoC
 
-- [ ] MESI coherence for multithreaded matmul, including false sharing on C
+- [x] MESI coherence for multithreaded matmul, including false sharing on C
+- [ ] threaded matmul in `src/`, timed on the M4 split by rows vs cyclic columns (needs the M4)
 - [ ] interconnect model: shared bus vs crossbar vs mesh under matmul traffic
 - [ ] shared memory bandwidth contention between a CPU and a GPU client
 

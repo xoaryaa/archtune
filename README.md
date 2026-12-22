@@ -15,7 +15,7 @@ The main thing I've learned is that performance is much less predictable than "b
 
 ```text
 src/matmul.cpp            CPU tiled matmul (512×512, fp32)
-cpu_model/                cache simulator that replays the CPU matmul's memory accesses
+cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four
 cuda/matmul_gpu.cu        10 CUDA GEMM kernels + cuBLAS baseline and correctness checks
 cuda/smem_layout.hpp      shared-memory padding, used by the kernels and by gpu_model/
 cuda/Makefile             build (ARCH=native, or e.g. sm_75 for a T4)
@@ -75,6 +75,31 @@ cd cpu_model
 make test                    # simulator checks
 make results                 # regenerate results/*.txt
 ./tile_sweep 512 544         # N, row length; then L1 KB, ways, line, L2 KB, ways
+```
+
+### On four cores: false sharing
+
+The M4 has four performance cores, so the obvious next step is a threaded matmul. Before writing one, I modelled it. `cpu_model/mesi.hpp` gives each core its own L1 (same geometry as above) and keeps them coherent with MESI on a snooping bus. `parallel_trace.hpp` splits the loop nest between the cores in three ways and runs them in lockstep. No core ever adds into another core's C elements, so there are no data races in any of them.
+
+Simulated L1 misses per 1000 FMA, summed over the four cores:
+
+| split | tile 8 | tile 16 | tile 32 | tile 64 |
+|---|---:|---:|---:|---:|
+| one core (table above) | 4.03 | 2.08 | 2.09 | 8.78 |
+| rows: each core gets a block of `ii` tiles | 4.03 | 2.08 | 2.09 | 8.78 |
+| columns: each core gets a block of `jj` tiles | 4.21 | 2.26 | 2.25 | 8.92 |
+| columns dealt out one tile at a time | 141–1016 | 67–1004 | 2.25 | 8.92 |
+
+- **Splitting by rows costs nothing in the model.** The four cores together have exactly the misses of the single-core run. A and B are only read, and no two cores write the same line of C, so nothing is ever invalidated.
+- **Dealing out column tiles one at a time breaks the tile that was fastest on one core.** This is what OpenMP's `schedule(static, 1)` on the `jj` loop does. A tile of 8 floats is a quarter of a 128-byte line, so four cores write into every line of C. Every one of those coherence misses is false sharing: no core ever reads a word another core wrote. The range depends on whether a core keeps the line for a run of 8 elements before the next core takes it, or loses it after every element.
+- **The same split also wastes three quarters of every B line.** Leaving coherence out, cyclic tile 8 still has 4× the misses of rows (2,162,688 vs 540,672), because each core fetches whole lines of B and uses 8 of their 32 floats.
+- **From tile 32 up, a tile covers whole lines,** and the cyclic split is as good as the block one. So on more than one core, either split by rows or keep column tiles at least one cache line wide.
+
+The model counts misses and bus transactions, not time, so it can't say how many milliseconds false sharing would cost. Apple doesn't document its coherence protocol, and MESI on a bus is the textbook stand-in for it.
+
+```bash
+cd cpu_model
+./coherence_sweep 512 4      # N, cores; add 1 for element-by-element interleaving
 ```
 
 ### Build and run
@@ -258,6 +283,7 @@ make results                 # regenerate results/*.txt
 - **regtile:** run `regtile_pad` on the T4 and profile both versions with Nsight, to check the prediction that bank conflicts cost little there.
 - **naive vs small tiles:** profile `naive` and `smem16` and compare L1/L2 hit rates, to test why small tiles barely help.
 - **CPU conflict misses:** time the matmul on the M4 with padded rows, to check the cache model's prediction for tiles 64 and 128.
+- **CPU threads:** time a 4-thread matmul on the M4, split by rows and by cyclic columns, to check the false-sharing prediction.
 - **CPU:** write a true runtime-tile version (the tile as a plain `int`), build both versions with identical flags, and compare their timings and assembly.
 - **Closing the gap to cuBLAS:** vectorized `float4` loads and double buffering, then a tensor-core (WMMA, FP16/BF16) version.
 - **Matched comparison:** run the simulator and the T4 at the same N, to compare simulator and hardware like for like.
