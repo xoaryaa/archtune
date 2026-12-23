@@ -17,7 +17,7 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 - [ ] branch predictors: bimodal, gshare, and a small TAGE on tiled-loop branches
 - [ ] out-of-order core model: ROB, issue width, MSHRs, and what limits the FMA loop
 - [ ] true runtime-tile version of the CPU matmul, compared with the template version in timing and assembly
-- [ ] register-blocked SIMD microkernel
+- [ ] register-blocked SIMD microkernel in `src/` (8×8 is modelled in `cpu_model/`), timed on the M4 against the i-k-j loop
 
 ## Multicore and SoC
 
@@ -45,6 +45,6 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 
 ## Power and performance
 
-- [ ] energy per FMA: register, L1, L2 and DRAM access counts from the cache model
+- [x] energy per FMA: register, L1, L2 and DRAM access counts from the cache model
 - [ ] DVFS model: best frequency for a memory-bound vs a compute-bound kernel
 - [ ] INT8 matmul: accuracy, bandwidth and energy against fp32

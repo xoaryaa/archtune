@@ -10,3 +10,5 @@ cpu_model/test_mesi
 gpu_model/bank_conflicts
 gpu_model/test_smem_banks
 rtl/build/
+cpu_model/energy_sweep
+cpu_model/test_energy

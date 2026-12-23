@@ -15,7 +15,7 @@ The main thing I've learned is that performance is much less predictable than "b
 
 ```text
 src/matmul.cpp            CPU tiled matmul (512×512, fp32)
-cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four
+cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, and an energy model on top
 cuda/matmul_gpu.cu        10 CUDA GEMM kernels + cuBLAS baseline and correctness checks
 cuda/smem_layout.hpp      shared-memory padding, used by the kernels and by gpu_model/
 cuda/Makefile             build (ARCH=native, or e.g. sm_75 for a T4)
@@ -100,6 +100,36 @@ The model counts misses and bus transactions, not time, so it can't say how many
 ```bash
 cd cpu_model
 ./coherence_sweep 512 4      # N, cores; add 1 for element-by-element interleaving
+```
+
+### Where the energy goes
+
+`cpu_model/energy.hpp` turns the cache model's traffic into energy. Each FMA, register access and L1 word gets a cost, and so does every line moved to or from L2 and DRAM. The costs are 45 nm figures from Horowitz (ISSCC 2014). I sized the register file, L1 and L2 with a square-root fit to his SRAM numbers, which puts an L2 access at 4.5× his 1 MB figure. An M4 is built in 3 nm, so the absolute picojoules are too high and only the ratios mean anything. All of these are modelled, not measured.
+
+I also modelled a register-blocked loop that `src/` doesn't have yet. An 8×8 block of C stays in registers for a whole tile, and each step of k loads 8 values of A and 8 of B for 64 FMAs.
+
+Modelled pJ per FMA at N=512:
+
+| loop | tile | L1 accesses per FMA | L1 | L2 | total |
+|---|---:|---:|---:|---:|---:|
+| i-k-j (`src/matmul.cpp`) | 8 | 3.13 | 62.5 | 29.6 | 117.1 |
+| i-k-j | 16 | 3.06 | 61.2 | 15.5 | 101.6 |
+| i-k-j | 128 | 3.01 | 60.2 | 231.6 | 316.5 |
+| i-k-j, rows padded to 544 | 128 | 3.01 | 60.2 | 7.1 | 92.0 |
+| 8×8 in registers | 32 | 0.31 | 6.2 | 16.5 | 42.8 |
+| 8×8 in registers, rows padded | 128 | 0.27 | 5.3 | 7.1 | 32.3 |
+
+- **The arithmetic is 4.6 pJ of about 100.** In the i-k-j loop, moving data costs about 20× the multiply-adds. The largest part is L1: every FMA loads B and C and stores C, so it makes 3 L1 accesses whatever the tile size. Tiling only changes the L2 part.
+- **The fastest tile on the M4 isn't the most efficient one in the model.** Tile 8 uses 15% more energy than tile 16, almost all of it in L2 traffic from twice the misses.
+- **Conflict misses cost energy as well as time.** Unpadded tile 128 needs 3.4× the energy of the padded one, almost all of it in L2.
+- **Register blocking is the bigger lever.** It cuts L1 accesses 10×, and at tile 32 it needs 2.4× less energy than the best i-k-j tile. With padded rows at tile 128 it is 2.8× below the padded i-k-j loop. This is the same step as `regtile` on the GPU, which cut shared-memory loads from 1.25 to 0.06 per FMA. Without padding it needs small tiles. For each 8 columns it walks B down a whole tile of rows, and with 2 KB rows those lines fall into only 8 sets, so at tile 128 the total goes back up to 158 pJ.
+- **The order holds with a cheaper L2.** With Horowitz's 1 MB figure (100 pJ per 64 bits), tile 16 is still the best i-k-j tile (89.6 pJ, tile 8 is 5% above it) and 8×8 at tile 32 is still about 3× lower (29.9 pJ).
+
+DRAM is the same 7.8 pJ per FMA everywhere, because at N=512 every line is read once and C is written back once. The model leaves out leakage, which grows with run time. Tile 8 ran 1.7× faster than tile 16 on the M4, so with leakage it could still come out ahead on total energy.
+
+```bash
+cd cpu_model
+./energy_sweep 512 544       # N, row length; then L2 and DRAM pJ per 64 bits to override
 ```
 
 ### Build and run
@@ -284,6 +314,7 @@ make results                 # regenerate results/*.txt
 - **naive vs small tiles:** profile `naive` and `smem16` and compare L1/L2 hit rates, to test why small tiles barely help.
 - **CPU conflict misses:** time the matmul on the M4 with padded rows, to check the cache model's prediction for tiles 64 and 128.
 - **CPU threads:** time a 4-thread matmul on the M4, split by rows and by cyclic columns, to check the false-sharing prediction.
+- **CPU register blocking:** write the 8×8 register-blocked loop in `src/` and time it on the M4 against the i-k-j loop.
 - **CPU:** write a true runtime-tile version (the tile as a plain `int`), build both versions with identical flags, and compare their timings and assembly.
 - **Closing the gap to cuBLAS:** vectorized `float4` loads and double buffering, then a tensor-core (WMMA, FP16/BF16) version.
 - **Matched comparison:** run the simulator and the T4 at the same N, to compare simulator and hardware like for like.

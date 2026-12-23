@@ -128,6 +128,18 @@ public:
         *victim = Way{line, clock_, true, write};
     }
 
+    // Write every dirty line back to the next level, as at the end of
+    // a program, so that all stores are counted as traffic.
+    void flush() {
+        for (Way& w : ways_) {
+            if (w.valid && w.dirty) {
+                stats_.writebacks++;
+                w.dirty = false;
+                if (next_) next_->access(w.line * cfg_.line_bytes, true);
+            }
+        }
+    }
+
     const CacheStats& stats() const { return stats_; }
     const CacheConfig& config() const { return cfg_; }
 

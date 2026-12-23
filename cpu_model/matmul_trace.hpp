@@ -71,3 +71,57 @@ inline void trace_matmul(Cache& l1, MatmulLayout m, std::uint64_t tile,
         }
     }
 }
+
+
+// `words` consecutive floats from `addr`, split where they cross a
+// line, each piece sent as one weighted access.
+inline void access_words(Cache& l1, std::uint64_t addr, std::uint64_t words,
+                         bool write) {
+    const std::uint64_t line = l1.config().line_bytes;
+    while (words > 0) {
+        const std::uint64_t run = std::min(words, (line - addr % line) / 4);
+        l1.access(addr, write, run);
+        addr += run * 4;
+        words -= run;
+    }
+}
+
+// ============================================================
+// Register-blocked variant of the same tiled loop nest. This is
+// NOT what src/matmul.cpp does yet; it is the "register-blocked
+// microkernel" on the roadmap, modelled ahead of writing it.
+//
+// Inside each (ii, kk, jj) tile, an mr x nr block of C is loaded
+// into registers, then for every k in the tile:
+//
+//   A[i..i+mr][k]      mr loads, one per row
+//   B[k][j..j+nr]      nr loads along a row
+//   mr * nr FMAs, all on registers
+//
+// and the block is stored once at the end of the tile. Per FMA
+// that is 1/nr + 1/mr + 2/tile L1 accesses, against about 3 for
+// the i-k-j loop, which loads and stores C on every FMA.
+// ============================================================
+
+inline void trace_matmul_regblock(Cache& l1, MatmulLayout m, std::uint64_t tile,
+                                  std::uint64_t mr, std::uint64_t nr) {
+    const std::uint64_t N = m.N;
+    if (tile == 0 || mr == 0 || nr == 0 || N % tile || tile % mr || tile % nr) {
+        throw std::invalid_argument("need tile | N, mr | tile and nr | tile");
+    }
+
+    for (std::uint64_t ii = 0; ii < N; ii += tile)
+    for (std::uint64_t kk = 0; kk < N; kk += tile)
+    for (std::uint64_t jj = 0; jj < N; jj += tile)
+    for (std::uint64_t i = ii; i < ii + tile; i += mr)
+    for (std::uint64_t j = jj; j < jj + tile; j += nr) {
+        for (std::uint64_t r = 0; r < mr; r++) access_words(l1, m.c(i + r, j), nr, false);
+
+        for (std::uint64_t k = kk; k < kk + tile; k++) {
+            for (std::uint64_t r = 0; r < mr; r++) l1.access(m.a(i + r, k), false);
+            access_words(l1, m.b(k, j), nr, false);
+        }
+
+        for (std::uint64_t r = 0; r < mr; r++) access_words(l1, m.c(i + r, j), nr, true);
+    }
+}
