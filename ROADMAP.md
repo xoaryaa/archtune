@@ -29,7 +29,7 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 ## GPU
 
 - [ ] T4 roofline from the measured results: which kernels are memory-bound
-- [ ] coalescing model: transactions per warp for `naive` and `naive_uncoalesced`
+- [x] coalescing model: lines and sectors per warp for every kernel, checked against the simulator's L1 and L2 counters
 - [ ] SIMT model: warp scheduling (round-robin vs greedy-then-oldest) and divergence
 - [x] shared-memory bank conflict model for `regtile`, and a padding fix
 - [ ] measure `regtile_pad` against `regtile` on the T4 (needs a GPU)

@@ -9,6 +9,8 @@ cpu_model/coherence_sweep
 cpu_model/test_mesi
 gpu_model/bank_conflicts
 gpu_model/test_smem_banks
+gpu_model/global_traffic
+gpu_model/test_coalescing
 rtl/build/
 cpu_model/energy_sweep
 cpu_model/test_energy

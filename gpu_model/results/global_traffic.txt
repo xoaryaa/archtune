@@ -1,0 +1,29 @@
+| log | L1 accesses, model | simulator | L1 misses, model | simulator | L2 accesses, model | simulator | |
+|---|---:|---:|---:|---:|---:|---:|---|
+| SM75_RTX2060/N256/naive.log | 2629632 | 2629632 | 139264 | 137984 | 139264 | 137984 | accesses match |
+| SM75_RTX2060/N256/regtile.log | 98304 | 98304 | 40960 | 40960 | 98304 | 98304 | match |
+| SM75_RTX2060/N256/smem16.log | 270336 | 270336 | 262144 | 227840 | 262144 | 227840 | accesses match |
+| SM75_RTX2060/N256/smem32.log | 139264 | 139264 | 139264 | 139264 | 139264 | 139264 | accesses match |
+| SM75_RTX2060/N256/smem_rt16.log | 270336 | 270336 | 262144 | 228672 | 262144 | 228672 | accesses match |
+| SM75_RTX2060/N256/smem_rt32.log | 139264 | 139264 | 139264 | 139264 | 139264 | 139264 | accesses match |
+| SM7_QV100/N128/naive.log | 329728 | 329728 | 18432 | 18432 | 18432 | 18432 | match |
+| SM7_QV100/N128/naive_uncoalesced.log | 2179072 | 2179072 | 18432 | 18432 | 32768 | 32768 | match |
+| SM7_QV100/N128/regtile.log | 20480 | 20480 | 6144 | 6144 | 20480 | 20480 | match |
+| SM7_QV100/N128/smem16.log | 34816 | 34816 | 34816 | 34816 | 34816 | 34816 | match |
+| SM7_QV100/N128/smem32.log | 18432 | 18432 | 18432 | 18432 | 18432 | 18432 | match |
+| SM7_QV100/N128/smem8.log | 67584 | 67584 | 45056 | 45056 | 45056 | 45056 | match |
+| SM7_QV100/N128/smem_rt16.log | 34816 | 34816 | 34816 | 34816 | 34816 | 34816 | match |
+| SM7_QV100/N128/smem_rt32.log | 18432 | 18432 | 18432 | 18432 | 18432 | 18432 | match |
+| SM7_QV100/N128/smem_rt8.log | 67584 | 67584 | 45056 | 45056 | 45056 | 45056 | match |
+| SM7_QV100/N64/smem32.log | 2560 | 2560 | 2560 | 2560 | 2560 | 2560 | match |
+
+N = 4096, one block, counts per 1000 FMA:
+
+| kernel | lines per warp inst | sectors per warp inst | L1 lines | L1 sectors | L2 sectors | bytes used / bytes moved |
+|---|---:|---:|---:|---:|---:|---:|
+| naive_uncoalesced | 16.50 | 16.50 | 1031.5 | 1031.5 | 8.06 | 0.12 |
+| naive | 1.00 | 2.50 | 62.5 | 156.3 | 7.84 | 0.83 |
+| smem8 | 4.00 | 4.00 | 31.3 | 31.3 | 31.28 | 1.00 |
+| smem16 | 2.00 | 4.00 | 7.8 | 15.7 | 15.66 | 1.00 |
+| smem32 | 1.00 | 4.00 | 2.0 | 7.8 | 7.84 | 1.00 |
+| regtile | 2.58 | 4.43 | 1.3 | 2.2 | 2.20 | 0.90 |

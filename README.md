@@ -23,7 +23,7 @@ cuda/profile.sh           Nsight Compute report + metrics CSV per kernel
 cuda/sim/run_sim.sh       run kernels on GPGPU-Sim inside the Accel-Sim container
 cuda/sim/parse_sim.py     turn simulator logs into a table
 cuda/sim/out/             raw simulator logs (RTX 2060 and V100 configs)
-gpu_model/                shared-memory bank conflict model, checked against the simulator logs
+gpu_model/                shared-memory bank conflict and global-memory coalescing models, checked against the simulator logs
 rtl/                      SystemVerilog int8 multiply-accumulate unit and its testbench
 ```
 
@@ -189,7 +189,7 @@ What this shows:
 - **Register tiling is the step that matters.** At N=4096 there are 1,024 blocks of 128×128, enough to fill all 40 SMs. `regtile` is 3.6× faster than `smem32`. cuBLAS reaches about 49% of FP32 peak and `regtile` about 36%.
 - **Coalescing costs 7.5×.** Changing only which index `threadIdx.x` walks takes the naive kernel from 2,227 ms to 297 ms.
 - **Runtime tile sizes cost 16–37%**, and the cost grows with tile size (tile 8: 16%, 16: 27%, 32: 37%).
-- **Small shared-memory tiles barely help, or hurt.** `smem16` is only 6% faster than `naive`, and `smem8` is slower than `naive`. One hypothesis, not yet checked: the T4's caches already capture much of the coalesced naive kernel's reuse, and small tiles do too little work per `__syncthreads()`. Profiling `naive` would test this.
+- **Small shared-memory tiles barely help, or hurt.** `smem16` is only 6% faster than `naive`, and `smem8` is slower than `naive`. In the simulator I can see why (section 5): a 32×32 block of `naive` threads already gets the reuse of a 32×32 tile from L1, so `smem16` and `smem8` read more from L2 than `naive` does, not less (1.9× and 2.4× in the simulator at N=128, 2× and 4× in the model at N=4096). Profiling `naive` on the T4 would check that its L1 does the same.
 - **Numerics.** At N=4096 every kernel matched cuBLAS exactly. At N=2048 all of them differ from cuBLAS by the same 1.83e-4. The likely explanation is that all my kernels sum along k in the same order, while cuBLAS picks a different algorithm at that size.
 
 ### Nsight Compute: smem32 at N=2048
@@ -279,6 +279,34 @@ make results                 # regenerate results/bank_conflicts.txt
 make sass                    # load widths from the machine code (needs nvcc, not a GPU)
 ```
 
+### Global memory: what coalescing and the L1 really save
+
+`gpu_model/coalescing.hpp` does the same for global memory. It replays each kernel's global loads and stores warp by warp and counts the 128-byte lines and 32-byte sectors each one touches. It reproduces the L1 access counts of all 16 simulator logs exactly, and the L1 misses and L2 accesses of the 11 logs where the whole grid is resident at once. In 3 of the other 5 the simulator has fewer misses than the model (1% fewer for `naive`, 13% for `smem16`), because a later block on an SM finds some of what an earlier one left in L1. That depends on timing, which the model leaves out.
+
+- **Uncoalesced loads don't read more data, they make more requests.** At N=128 both naive kernels have exactly 18,432 L1 misses. The uncoalesced one makes 6.6× as many sector requests and 16.5× as many line lookups, and writes C to L2 in 8× as many pieces. The T4's 7.5× sits between those two ratios, and the simulator's 4.0× is below both.
+- **`naive` is already tiled, by the L1.** All 32 warps of a 32×32 block read the same 32 columns of B, and each warp reads one row of A, 8 values of k per sector. That is exactly the data a 32×32 shared-memory tile loads, so in the simulator `naive` and `smem32` have the same L2 accesses (18,432 each at N=128, and 137,984 vs 139,264 at N=256). Smaller tiles add traffic: `smem16` has 1.9× and `smem8` 2.4× as much as `naive` at N=128.
+- **`smem8`'s L1 hits in the simulator are a coincidence.** A block never reads the same sector twice, so every access should miss. But the 16-wide grid divides the V100's 80 SMs, so blocks 80 apart land on the same SM in the same column and share B. That saves a third of its misses.
+
+At N=4096, per 1000 FMA, for one block (L2 sectors assume a block's own reuse stays in L1 and nothing is shared between blocks):
+
+| kernel | L1 line lookups | L1 sectors | L2 sectors | T4 time, measured (ms) |
+|---|---:|---:|---:|---:|
+| naive_uncoalesced | 1031.5 | 1031.5 | 8.06 | 2,226.7 |
+| naive | 62.5 | 156.3 | 7.84 | 297.5 |
+| smem8 | 31.3 | 31.3 | 31.28 | 482.1 |
+| smem16 | 7.8 | 15.7 | 15.66 | 279.7 |
+| smem32 | 2.0 | 7.8 | 7.84 | 173.0 |
+| regtile | 1.3 | 2.2 | 2.20 | 47.7 |
+
+So what `smem32` saves over `naive` is L1 requests, 31× fewer line lookups, not L2 traffic. Neither count alone puts the T4 times in order, though. `smem8` makes half as many L1 lookups as `naive` and is still 1.6× slower, but it also reads 4× as much from L2 and waits at two `__syncthreads()` for every 8 FMAs. Shared-memory instructions aren't in this table either (the bank conflict model above counts them). Sorting out which of these limits each kernel needs a profile on the T4.
+
+The model assumes one 4-byte access per thread, as in the PTX the simulator runs, and doesn't model eviction, timing or DRAM. Whether the T4's L1 keeps a block's reuse at N=4096 depends on how far its warps drift apart in k, which the model can't tell.
+
+```bash
+cd gpu_model
+./global_traffic ../cuda/sim/out   # comparison with the logs, then the N=4096 table
+```
+
 ---
 
 ## 6. In hardware: an int8 MAC
@@ -311,7 +339,7 @@ make results                 # regenerate results/*.txt
 ## 7. Next steps
 
 - **regtile:** run `regtile_pad` on the T4 and profile both versions with Nsight, to check the prediction that bank conflicts cost little there.
-- **naive vs small tiles:** profile `naive` and `smem16` and compare L1/L2 hit rates, to test why small tiles barely help.
+- **naive vs small tiles:** profile `naive`, `smem8` and `smem16` on the T4 and compare their L1 requests and L2 traffic with the coalescing model, to see which one limits each kernel.
 - **CPU conflict misses:** time the matmul on the M4 with padded rows, to check the cache model's prediction for tiles 64 and 128.
 - **CPU threads:** time a 4-thread matmul on the M4, split by rows and by cyclic columns, to check the false-sharing prediction.
 - **CPU register blocking:** write the 8×8 register-blocked loop in `src/` and time it on the M4 against the i-k-j loop.
