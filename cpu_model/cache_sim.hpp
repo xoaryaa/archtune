@@ -20,8 +20,13 @@
 //   conflict  the fully associative cache would have hit, so the
 //             miss is caused by too many lines sharing one set
 //
-// Not modelled: prefetching, MSHRs, store buffers, replacement
-// policies other than LRU. This counts misses, not cycles.
+// prefetch() fills a line without a demand access, for the
+// prefetchers in prefetch.hpp. It doesn't touch the fully
+// associative shadow, so with a prefetcher on, only the total
+// miss count is meaningful, not the split into classes.
+//
+// Not modelled: MSHRs, store buffers, replacement policies other
+// than LRU. This counts misses, not cycles.
 // ============================================================
 
 struct CacheConfig {
@@ -39,6 +44,8 @@ struct CacheStats {
     std::uint64_t capacity = 0;
     std::uint64_t conflict = 0;
     std::uint64_t writebacks = 0;
+    std::uint64_t pf_issued = 0;   // prefetch fills
+    std::uint64_t pf_useful = 0;   // of those, later hit by a demand access
 
     std::uint64_t misses() const { return cold + capacity + conflict; }
 };
@@ -87,9 +94,12 @@ public:
         ways_.resize(cfg.lines());
     }
 
+    enum class Result { hit, miss, prefetch_hit };
+
     // `count` back-to-back accesses to one line. Only the first can
-    // miss, the rest are hits.
-    void access(std::uint64_t addr, bool write, std::uint64_t count = 1) {
+    // miss, the rest are hits. prefetch_hit is the first demand hit
+    // on a line that a prefetch brought in.
+    Result access(std::uint64_t addr, bool write, std::uint64_t count = 1) {
         const std::uint64_t line = addr / cfg_.line_bytes;
         const bool shadow_hit = shadow_.touch(line);
 
@@ -103,7 +113,12 @@ public:
             if (set[w].valid && set[w].line == line) {
                 set[w].last_use = clock_;
                 set[w].dirty |= write;
-                return;
+                if (set[w].prefetched) {
+                    set[w].prefetched = false;
+                    stats_.pf_useful++;
+                    return Result::prefetch_hit;
+                }
+                return Result::hit;
             }
             // Invalid ways have last_use = 0, so they are filled first.
             if (set[w].last_use < victim->last_use) {
@@ -119,13 +134,25 @@ public:
             stats_.capacity++;
         }
 
-        if (victim->valid && victim->dirty) {
-            stats_.writebacks++;
-            if (next_) next_->access(victim->line * cfg_.line_bytes, true);
-        }
-        if (next_) next_->access(line * cfg_.line_bytes, false);
+        fill(victim, line, write, false);
+        return Result::miss;
+    }
 
-        *victim = Way{line, clock_, true, write};
+    // Bring a line in ahead of use, as the most recent way of its set.
+    // Returns false, and does nothing, if the line is already here.
+    bool prefetch(std::uint64_t addr) {
+        const std::uint64_t line = addr / cfg_.line_bytes;
+        Way* set = &ways_[(line % cfg_.sets()) * cfg_.ways];
+        Way* victim = set;
+        for (std::uint64_t w = 0; w < cfg_.ways; w++) {
+            if (set[w].valid && set[w].line == line) return false;
+            if (set[w].last_use < victim->last_use) victim = &set[w];
+        }
+        ++clock_;
+        seen_.insert(line);
+        stats_.pf_issued++;
+        fill(victim, line, false, true);
+        return true;
     }
 
     // Write every dirty line back to the next level, as at the end of
@@ -149,7 +176,17 @@ private:
         std::uint64_t last_use = 0;
         bool valid = false;
         bool dirty = false;
+        bool prefetched = false;   // filled by prefetch(), not used yet
     };
+
+    void fill(Way* victim, std::uint64_t line, bool write, bool prefetched) {
+        if (victim->valid && victim->dirty) {
+            stats_.writebacks++;
+            if (next_) next_->access(victim->line * cfg_.line_bytes, true);
+        }
+        if (next_) next_->access(line * cfg_.line_bytes, false);
+        *victim = Way{line, clock_, true, write, prefetched};
+    }
 
     CacheConfig cfg_;
     Cache* next_;

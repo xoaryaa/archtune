@@ -14,3 +14,5 @@ gpu_model/test_coalescing
 rtl/build/
 cpu_model/energy_sweep
 cpu_model/test_energy
+cpu_model/prefetch_sweep
+cpu_model/test_prefetch

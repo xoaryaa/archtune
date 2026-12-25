@@ -6,7 +6,8 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 
 - [x] set-associative cache model with cold / capacity / conflict misses, driven by the matmul trace
 - [ ] pack the B tile into a contiguous buffer, in the model and in `src/`, and compare with row padding
-- [ ] stride and next-line prefetchers: coverage, accuracy, and which tile sizes they help
+- [x] stride and next-line prefetchers: coverage, accuracy, and which tile sizes they help
+- [ ] prefetch timeliness: issue-to-use distance against L2 latency, once the core model has time in it
 - [ ] TLB and page-table walk model: 4 KB vs 16 KB vs 2 MB pages
 - [ ] replacement policies: LRU vs tree-PLRU vs RRIP
 - [ ] DRAM model: banks, row-buffer hits, open vs closed page

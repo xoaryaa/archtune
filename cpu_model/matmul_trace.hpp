@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <type_traits>
 
 #include "cache_sim.hpp"
 
@@ -39,9 +40,21 @@ struct MatmulLayout {
     std::uint64_t c(std::uint64_t i, std::uint64_t j) const { return 2 * bytes() + (i * ld + j) * 4; }
 };
 
+// The three memory instructions of the loop, standing in for their
+// program counters. A plain Cache ignores them; the stride
+// prefetcher in prefetch.hpp keeps one table entry per site.
+enum Site : unsigned { site_a = 0, site_b = 1, site_c = 2 };
+
+inline void touch(Cache& c, Site, std::uint64_t addr, bool write,
+                  std::uint64_t count = 1) {
+    c.access(addr, write, count);
+}
+
 // `max_run` caps how many j iterations are grouped. 1 = element by element.
-inline void trace_matmul(Cache& l1, MatmulLayout m, std::uint64_t tile,
-                         std::uint64_t max_run = UINT64_MAX) {
+// L1 is a Cache, or anything with config() and a touch() overload.
+template <class L1>
+void trace_matmul(L1& l1, MatmulLayout m, std::uint64_t tile,
+                  std::uint64_t max_run = UINT64_MAX) {
     const std::uint64_t N = m.N;
     const std::uint64_t line = l1.config().line_bytes;
 
@@ -54,7 +67,7 @@ inline void trace_matmul(Cache& l1, MatmulLayout m, std::uint64_t tile,
 
         for (std::uint64_t i = ii; i < i_end; i++)
         for (std::uint64_t k = kk; k < k_end; k++) {
-            l1.access(m.a(i, k), false);
+            touch(l1, site_a, m.a(i, k), false);
 
             std::uint64_t j = jj;
             while (j < j_end) {
@@ -64,8 +77,20 @@ inline void trace_matmul(Cache& l1, MatmulLayout m, std::uint64_t tile,
                 const std::uint64_t run =
                     std::min({left_b, left_c, j_end - j, max_run});
 
-                l1.access(m.b(k, j), false, run);
-                l1.access(m.c(i, j), true, 2 * run);  // load + store
+                touch(l1, site_b, m.b(k, j), false, run);
+                touch(l1, site_c, m.c(i, j), true, 2 * run);  // load + store
+
+                // A prefetch issued by the first B or C access can land in
+                // the other one's set. Element by element, both lines are
+                // used again after it, so touch them once more (count 0)
+                // to end the run with the same LRU order. A plain Cache
+                // has no fills inside a run and doesn't need it.
+                if constexpr (!std::is_same_v<L1, Cache>) {
+                    if (run > 1) {
+                        touch(l1, site_b, m.b(k, j), false, 0);
+                        touch(l1, site_c, m.c(i, j), true, 0);
+                    }
+                }
                 j += run;
             }
         }

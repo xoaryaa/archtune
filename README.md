@@ -15,7 +15,7 @@ The main thing I've learned is that performance is much less predictable than "b
 
 ```text
 src/matmul.cpp            CPU tiled matmul (512×512, fp32)
-cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, and an energy model on top
+cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, with L1 prefetchers and an energy model on top
 cuda/matmul_gpu.cu        10 CUDA GEMM kernels + cuBLAS baseline and correctness checks
 cuda/smem_layout.hpp      shared-memory padding, used by the kernels and by gpu_model/
 cuda/Makefile             build (ARCH=native, or e.g. sm_75 for a T4)
@@ -67,7 +67,7 @@ I then changed the program to take the tile size as an argument (`./benchmarks/m
 
 - **Tiles 64 and 128 fit in L1 by size but not by set.** A row of 512 floats is 2048 bytes, so rows of B that are 8 apart land in the same sets. A 128×128 tile is only 64 KB, but it needs 16 lines in each of the 32 sets it touches, and there are 8 ways. These are also the two slowest tiles I measured.
 - **Padding each row by 32 floats removes every conflict miss** in the model, and tile 128 goes from the most misses in the table to the fewest. I haven't timed the padded version on the M4 yet.
-- **L1 misses do not explain why tile 8 wins.** Tile 16 has half as many misses and was measured 1.7× slower. Something the model leaves out, such as vectorization of the short inner loop or prefetching, has to account for that.
+- **L1 misses do not explain why tile 8 wins.** Tile 16 has half as many misses and was measured 1.7× slower. Something the model leaves out has to account for that. Prefetching doesn't (next section), which leaves the core: vectorization and loop overhead of the short inner loop.
 - **DRAM traffic isn't a factor at N=512.** All three matrices (3 MB) fit in the 16 MB L2, so every tile size has the same 24,576 L2 misses, all cold.
 
 ```bash
@@ -75,6 +75,31 @@ cd cpu_model
 make test                    # simulator checks
 make results                 # regenerate results/*.txt
 ./tile_sweep 512 544         # N, row length; then L1 KB, ways, line, L2 KB, ways
+```
+
+### With a prefetcher
+
+The M4 certainly prefetches, so the miss counts above are what its prefetchers start from, not what the core sees. `cpu_model/prefetch.hpp` adds two textbook L1 prefetchers to the model. Next-line fetches the following line on every miss, and again on the first use of a line it brought in. Stride keeps a table entry for each of the loop's three memory instructions, and once one of them moves by the same number of lines twice in a row, it fetches the next line along that stride. Simulated L1 misses per 1000 FMA, degree 1 (one line ahead):
+
+| tile | no prefetcher | next-line | stride | L2 accesses per 1000 FMA, none → next-line |
+|---:|---:|---:|---:|---:|
+| 8 | 4.03 | 0.22 | 0.02 | 4.09 → 4.09 |
+| 16 | 2.08 | 0.13 | 0.03 | 2.14 → 2.14 |
+| 64 | 8.78 | 4.27 | 4.48 | 9.27 → 11.68 |
+| 128 | 31.74 | 7.93 | 7.93 | 31.98 → 39.92 |
+| 64, rows padded to 544 | 1.04 | 0.11 | 1.04 | 1.53 → 1.65 |
+| 128, rows padded to 544 | 0.73 | 0.18 | 0.15 | 0.98 → 1.16 |
+
+- **Up to tile 16, the misses are streams, and either prefetcher removes 94–100% of them**, with at least 95% of prefetched lines used and at most 7% more L2 traffic. Each tile walks across a few rows of B that don't stay in L1, one line after the next.
+- **That makes tile 8 harder to explain, not easier.** With a prefetcher, both tile 8 and tile 16 are under 0.25 misses per 1000 FMA. If the M4's prefetchers are anywhere near this good, the L1 can't be what made tile 16 1.7× slower.
+- **Prefetching doesn't fix conflict misses.** Unpadded tile 128 still has 7.93 misses, 11× the padded loop with no prefetcher at all, and moves 25% more lines from L2. Fetching 4 lines ahead instead of 1 doubles the L2 traffic and removes no more misses.
+- **The stride prefetcher can miss a simple pattern.** With padded rows and tile 64, each row of the B tile is 2 lines, so the B load moves +1 line, then +16 to the next row, then +1 again. It never sees the same stride twice in a row and never fetches anything, while next-line removes 89%. That is one reason real cores run more than one kind of prefetcher.
+
+Prefetches arrive instantly in the model, so these are upper bounds: a real prefetcher can be too late. The model also has no limit on prefetches in flight. Apple doesn't document the M4's prefetchers, so these are stand-ins, not a model of them.
+
+```bash
+cd cpu_model
+./prefetch_sweep 512 544     # N, row length; takes about a minute
 ```
 
 ### On four cores: false sharing
