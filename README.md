@@ -24,7 +24,7 @@ cuda/sim/run_sim.sh       run kernels on GPGPU-Sim inside the Accel-Sim containe
 cuda/sim/parse_sim.py     turn simulator logs into a table
 cuda/sim/out/             raw simulator logs (RTX 2060 and V100 configs)
 gpu_model/                shared-memory bank conflict and global-memory coalescing models, checked against the simulator logs
-rtl/                      SystemVerilog int8 multiply-accumulate unit and its testbench
+rtl/                      SystemVerilog int8 multiply-accumulate unit, a 4×4 systolic array built from it, and their testbenches
 ```
 
 ---
@@ -334,7 +334,7 @@ cd gpu_model
 
 ---
 
-## 6. In hardware: an int8 MAC
+## 6. In hardware: an int8 MAC and a systolic array
 
 `rtl/mac.sv` is the inner loop of the matmul as a circuit: a two-stage pipeline that takes one int8 pair per cycle and returns the int32 dot product two cycles after the last pair. Integers make this simple. The feedback loop is a single adder, so the next pair can always be added on the next cycle. An fp32 adder usually takes several cycles, which is why fast fp32 loops keep several partial sums.
 
@@ -352,9 +352,30 @@ cd gpu_model
 
 The testbench predicts the value and the cycle of every result from the input pins, and fails if a coverage bin is never hit. This is simulation only. I haven't synthesized the MAC, so I can't say anything about its area or clock speed yet.
 
+### Sixteen MACs: a 4×4 systolic array
+
+`rtl/systolic.sv` puts 16 copies of the MAC in a grid. Each cycle it takes one column of A and one row of B. A moves one PE to the right per cycle and B one PE down, with row i and column j skewed by i and j cycles, so A[i][k] and B[k][j] meet in PE(i,j). Each PE keeps its own C[i][j] (output-stationary).
+
+- **Reuse is the point.** 8 int8 inputs per cycle feed 16 MACs, 0.5 inputs per MAC against 2 for a lone MAC. It is the same step as the 8×8 register block in the energy table and `regtile` on the GPU, but each value only moves to the next PE instead of being read from a register file.
+- **C never moves until it is done.** In the i-k-j loop, C is loaded and stored on every FMA, 2 of its 3 L1 accesses. Here a k-tiled loop just goes on without `in_first`, and the partial sums stay in the PEs.
+- **Fill and drain take 8 cycles, and only overlapping tiles hide them.** A tile's last result comes out 8 cycles after its last input (2 in the MAC, 6 crossing the array). From the RTL simulation, 16 tiles, share of MAC-cycles doing work:
+
+| k per tile | next tile starts right after the last input | next tile waits for the drain |
+|---:|---:|---:|
+| 8 | 94.1% | 50.0% |
+| 32 | 98.5% | 80.0% |
+| 128 | 99.6% | 94.1% |
+| 512 | 99.9% | 98.5% |
+
+The drained column is exactly k / (k + 8), and back to back only the first fill is lost, so the RTL has no hidden bubbles. For a 512×512 matmul each 4×4 tile of C has k = 512, and even waiting costs only 1.5%. It matters for short dot products: at k = 8 a waiting array would sit idle half the time. Overlap is free here because every PE has its own output port (16 × 32 wires). Arrays that shift C out through the PEs to save those wires have to stall or keep a second set of accumulators.
+
+The testbench hands every column of A and row of B to a C++ golden model through DPI. The model is the plain triple-loop sum in 64 bits and knows nothing about skew or timing. The testbench cuts the sum to the accumulator width and expects each result 2 + i + j cycles after `in_last`, in its own PE. I put 6 wiring bugs into the array (B not skewed, A broadcast without hop registers, `in_first` lost after column 0, transposed outputs, two reset bugs), and every run caught every one, even with uniform random data only. Unlike the MAC's bugs, these break every tile. The hard cases (accumulator width, reset of the first stage) live inside the PE, which the MAC testbench already covers.
+
+Not modelled: whatever feeds A and B at 8 bytes per cycle, backpressure, and synthesis, so again no area or clock speed.
+
 ```bash
 cd rtl
-make test                    # lint + testbench at 32, 28 and 20 bits (needs Verilator 5)
+make test                    # lint + both testbenches at 32, 28 and 20 bits (needs Verilator 5)
 make mutants                 # the injected bugs, takes a few minutes
 make results                 # regenerate results/*.txt
 ```

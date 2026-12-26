@@ -1,0 +1,11 @@
+runs that fail, out of 10 seeds
+
+| bug | uniform | full |
+|---|---:|---:|
+| none (correct design) | 0 | 0 |
+| B is not skewed, only passed down | 10 | 10 |
+| A is broadcast along the row, no hop registers | 10 | 10 |
+| in_first is lost after the first column | 10 | 10 |
+| results come out transposed | 10 | 10 |
+| reset misses the valid bits in flight | 10 | 10 |
+| reset clears only the first register of each row | 10 | 10 |

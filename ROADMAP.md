@@ -40,7 +40,8 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 - [x] SystemVerilog int8 MAC unit with a self-checking testbench and injected bugs
 - [ ] synthesize the MAC with Yosys: area against accumulator width, wrapping vs saturating
 - [ ] parameterized synchronous FIFO with assertions and randomized stimulus
-- [ ] 4x4 systolic array, checked bit-exact against a C++ golden model
+- [x] 4x4 systolic array, checked bit-exact against a C++ golden model
+- [ ] weight-stationary version of the array: SRAM reads and writes per MAC against output-stationary for the N=512 matmul
 - [ ] direct-mapped cache controller FSM, checked against the cache model
 - [ ] functional coverage and a regression script for all testbenches
 

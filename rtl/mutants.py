@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Test the testbench: put one known bug at a time into mac.sv and count how
-many random seeds notice it.
+Test the testbench: put one known bug at a time into a design and count
+how many random seeds notice it.
 
-    python3 mutants.py [seeds]      # default 10
+    python3 mutants.py [mac|systolic] [seeds]      # default mac, 10 seeds
 
 `uniform` is random data with every int8 value equally likely. `full` adds
-corner-heavy data, directed worst cases and a reset in the middle.
+corner-heavy data, directed worst cases and resets.
 Exits with 1 if `full` ever misses a bug, or if the correct design fails.
 """
 
@@ -18,7 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 # (what is wrong, correct text, broken text)
-MUTANTS = [
+MAC_MUTANTS = [
     ("none (correct design)", "", ""),
     ("a is read as unsigned",
      "prod_q  <= a * b;", "prod_q  <= $signed({1'b0, a}) * b;"),
@@ -44,15 +44,46 @@ MUTANTS = [
      "out_valid <= rst_n && ", "out_valid <= "),
 ]
 
+# All in systolic.sv. The array is built from mac.sv, so these are bugs
+# in how the PEs are wired, not in a PE.
+SYSTOLIC_MUTANTS = [
+    ("none (correct design)", "", ""),
+    ("B is not skewed, only passed down",
+     "assign b_in[i][j] = sr[i + j - 1];",
+     "assign b_in[i][j] = (i == 0) ? b[j] : sr[(i == 0) ? 0 : i - 1];"),
+    ("A is broadcast along the row, no hop registers",
+     "assign w_in[i][j] = sr[i + j - 1];",
+     "assign w_in[i][j] = (i == 0) ? port : sr[(i == 0) ? 0 : i - 1];"),
+    ("in_first is lost after the first column",
+     "assign w_in[i][j] = sr[i + j - 1];",
+     "assign w_in[i][j] = {sr[i + j - 1].valid, j == 0 && sr[i + j - 1].first,"
+     " sr[i + j - 1].last, sr[i + j - 1].a};"),
+    ("results come out transposed",
+     ".out_sum  (out_sum[i][j])", ".out_sum  (out_sum[j][i])"),
+    ("reset misses the valid bits in flight",
+     "if (!rst_n) for (int d = 0; d < D; d++) sr[d].valid <= 1'b0;", ""),
+    ("reset clears only the first register of each row",
+     "for (int d = 0; d < D; d++) sr[d].valid", "for (int d = 0; d < 1; d++) sr[d].valid"),
+]
 
-def build(source, directory):
-    (directory / "mac.sv").write_text(source)
+# design: (mutated file, testbench top, other sources, mutants)
+DESIGNS = {
+    "mac": ("mac.sv", "mac_tb", ["tb/mac_tb.sv"], MAC_MUTANTS),
+    "systolic": ("systolic.sv", "systolic_tb",
+                 ["tb/systolic_tb.sv", "mac.sv", "tb/systolic_ref.cpp"],
+                 SYSTOLIC_MUTANTS),
+}
+
+
+def build(design, source, directory):
+    name, top, others, _ = DESIGNS[design]
+    (directory / name).write_text(source)
     subprocess.run(
         ["verilator", "--binary", "--timing", "-Wno-lint", "-Wno-style",
-         "--x-initial", "unique", "--top-module", "mac_tb", "--Mdir", "obj",
-         str(HERE / "tb" / "mac_tb.sv"), "mac.sv"],
+         "--x-initial", "unique", "--top-module", top, "--Mdir", "obj", name]
+        + [str(HERE / f) for f in others],
         cwd=directory, check=True, capture_output=True)
-    return directory / "obj" / "Vmac_tb"
+    return directory / "obj" / f"V{top}"
 
 
 def fails(binary, test, seed):
@@ -66,20 +97,24 @@ def fails(binary, test, seed):
 
 
 def main():
-    seeds = int(sys.argv[1]) if len(sys.argv) > 1 else 10
-    good = (HERE / "mac.sv").read_text()
+    args = sys.argv[1:]
+    design = args.pop(0) if args and args[0] in DESIGNS else "mac"
+    seeds = int(args[0]) if args else 10
+    name, _, _, mutants = DESIGNS[design]
+    good = (HERE / name).read_text()
     ok = True
 
     print(f"runs that fail, out of {seeds} seeds\n")
     print("| bug | uniform | full |")
     print("|---|---:|---:|")
-    for name, old, new in MUTANTS:
-        assert not old or good.count(old) == 1, f"can't place: {name}"
+    for bug, old, new in mutants:
+        assert not old or good.count(old) == 1, f"can't place: {bug}"
         with tempfile.TemporaryDirectory() as tmp:
-            binary = build(good.replace(old, new) if old else good, Path(tmp))
+            binary = build(design, good.replace(old, new) if old else good,
+                           Path(tmp))
             uniform, full = (sum(fails(binary, test, s + 1) for s in range(seeds))
                              for test in ("uniform", "full"))
-        print(f"| {name} | {uniform} | {full} |", flush=True)
+        print(f"| {bug} | {uniform} | {full} |", flush=True)
         ok &= full == (seeds if old else 0)
         ok &= bool(old) or uniform == 0
     return 0 if ok else 1

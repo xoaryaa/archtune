@@ -1,0 +1,10 @@
+systolic 4x4, ACC_W = 32, test = full
+  uniform random, k = 4096               largest |sum| = 921953, needs 21 bits
+  k = 4096, worst case in [-127, 127]    largest |sum| = 66064384, needs 27 bits
+  k = 4096, worst case in [-128, 127]    largest |sum| = 67108864, needs 28 bits
+  throughput, simulated cycles from first input to last result:
+  k =    8, 16 tiles:    136 cycles,  94.1% busy | drained:    256 cycles,  50.0% busy
+  k =   32, 16 tiles:    520 cycles,  98.5% busy | drained:    640 cycles,  80.0% busy
+  k =  128, 16 tiles:   2056 cycles,  99.6% busy | drained:   2176 cycles,  94.1% busy
+  k =  512, 16 tiles:   8200 cycles,  99.9% busy | drained:   8320 cycles,  98.5% busy
+  31472 results checked, 0 coverage bins missed, 0 errors
