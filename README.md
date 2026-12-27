@@ -15,7 +15,7 @@ The main thing I've learned is that performance is much less predictable than "b
 
 ```text
 src/matmul.cpp            CPU tiled matmul (512×512, fp32)
-cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, with L1 prefetchers and an energy model on top
+cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, with L1 prefetchers, branch predictors and an energy model on top
 cuda/matmul_gpu.cu        10 CUDA GEMM kernels + cuBLAS baseline and correctness checks
 cuda/smem_layout.hpp      shared-memory padding, used by the kernels and by gpu_model/
 cuda/Makefile             build (ARCH=native, or e.g. sm_75 for a T4)
@@ -51,7 +51,7 @@ Tile size 8 was fastest at 5.06 ms (≈53 GFLOP/s). The latency did not follow a
 
 I then changed the program to take the tile size as an argument (`./benchmarks/matmul 256`). In that version, tile size 256 gave the lowest latency, so the "best" tile size changed between the two versions.
 
-**Caveat on the cause.** In the current `src/matmul.cpp`, the command-line value goes through a `switch` that calls `benchmark<TILE>()`, so the inner loops are still compiled separately for each tile size, with the tile as a compile-time constant. That means the two versions do not differ in compile-time vs runtime specialization, and that can't be what explains the different best tile. The cause is still open. It could be differences between the two builds, or measurement noise (tile 32 has a 1.17 ms standard deviation). To actually test runtime specialization, the next step is a version where the tile is a plain `int` parameter, built and timed under identical conditions.
+**Caveat on the cause.** In the current `src/matmul.cpp`, the command-line value goes through a `switch` that calls `benchmark<TILE>()`, so the inner loops are still compiled separately for each tile size, with the tile as a compile-time constant. That means the two versions do not differ in compile-time vs runtime specialization, and that can't be what explains the different best tile. The cause is still open. It could be differences between the two builds, or measurement noise (tile 32 has a 1.17 ms standard deviation). The template doesn't specialize much, either: in clang's aarch64 output (`make asm` in `cpu_model/`), the j loop is the same code for every tile, because its trip count also depends on N, which `benchmark<TILE>()` takes at run time. The first version had N fixed in the source as well, so it may have compiled to quite different code. To actually test runtime specialization, the next step is a version where the tile is a plain `int` parameter, built and timed under identical conditions.
 
 ### Does the cache explain it?
 
@@ -155,6 +155,33 @@ DRAM is the same 7.8 pJ per FMA everywhere, because at N=512 every line is read 
 ```bash
 cd cpu_model
 ./energy_sweep 512 544       # N, row length; then L2 and DRAM pJ per 64 bits to override
+```
+
+### Branches
+
+`cpu_model/bpred.hpp` has three textbook direction predictors: bimodal (one 2-bit counter per branch, 1 KB), gshare (counters indexed by PC xor 15 bits of global history, 8 KB) and a small TAGE (a bimodal base and four tagged tables with 5 to 64 bits of history, 8 KB). `branch_trace.hpp` feeds them the conditional branches of the loop nest in order. For the j loop I followed what clang 18 makes of `src/matmul.cpp` for an Apple core (`make asm`): a vector loop that does 16 floats per iteration with 4 `fmla`, a scalar loop for whatever is left, and a check that skips straight to the scalar loop when the j loop is shorter than 16.
+
+Simulated, per 1000 FMA, at N=512:
+
+| tile | conditional branches | bimodal mispredicts | gshare | TAGE |
+|---:|---:|---:|---:|---:|
+| 8 | 1267.6 | 142.61 | 17.61 | 17.61 |
+| 16 | 316.7 | 4.16 | 4.16 | 4.16 |
+| 32 | 188.5 | 63.51 | 1.01 | 1.01 |
+| 64 | 125.2 | 15.87 | 0.25 | 0.25 |
+| 128 | 93.8 | 7.87 | 0.06 | 0.06 |
+
+- **Tile 8 never reaches the vector loop.** 8 floats is less than one vector iteration, so every FMA goes through the scalar loop, with its own `fmadd`, three loads (A[i][k] again every time), a store and a branch. Tile 16 runs the vector loop once per (i, k) and executes 4× fewer branches.
+- **Branches point the same way as misses.** Tile 8 mispredicts more than tile 16 under all three predictors. Gshare and TAGE learn its j loop exits, but not its k loop exits, which are 80 branches apart, beyond even TAGE's 64 bits of history. So nothing in the model favours tile 8 in this code. The 5.06 ms I measured for tile 8 came from the first version, the one with N fixed, which is one more reason to compare what the compiler made of the two.
+- **History length decides which loops get learnt.** In the tests, gshare predicts every exit of a lone loop of up to 16 iterations and TAGE up to 65, one more than their history. Past that, every exit is mispredicted, as with bimodal. With the j loop as written, one branch per FMA (`results/branch_n512.txt`), that is where TAGE earns its size: at tile 64 it makes 0.25 mispredicts per 1000 FMA, and gshare 15.87.
+- **Bimodal's worst case is a loop of two.** At tile 32 the vector loop runs twice, taken then not taken, which moves a 2-bit counter between its two weak states so that both are wrong. That costs 15× as many mispredicts as tile 16. Any history at all fixes it.
+
+The model counts mispredicts, not cycles. Apple doesn't document the M4's predictors, so these are stand-ins. The code shape comes from clang 18 for aarch64 Linux with `-mcpu=apple-m3` (the newest Apple core it knows), not from the Apple clang build I timed, and it leaves out the guards around the outer loops.
+
+```bash
+cd cpu_model
+./branch_sweep 512           # N; takes under a minute
+make asm                     # the compiled j loop (needs clang and the aarch64 C++ headers)
 ```
 
 ### Build and run

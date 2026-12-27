@@ -15,9 +15,10 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 ## CPU core
 
 - [ ] 5-stage pipeline timing model: hazards, forwarding, load-use stalls on the matmul inner loop
-- [ ] branch predictors: bimodal, gshare, and a small TAGE on tiled-loop branches
+- [x] branch predictors: bimodal, gshare, and a small TAGE on tiled-loop branches
 - [ ] out-of-order core model: ROB, issue width, MSHRs, and what limits the FMA loop
 - [ ] true runtime-tile version of the CPU matmul, compared with the template version in timing and assembly
+- [ ] compiled j loop of the first version (N and tile fixed in the source) against the current template version, per tile, then time an N-fixed build on the M4
 - [ ] register-blocked SIMD microkernel in `src/` (8×8 is modelled in `cpu_model/`), timed on the M4 against the i-k-j loop
 
 ## Multicore and SoC

@@ -1,0 +1,19 @@
+N = 512, counts per 1000 FMA (simulated)
+bimodal 1 KB, gshare 8 KB with 15 bits of history, TAGE 8 KB
+
+| j loop | tile | branches | bimodal | gshare | TAGE |
+|---|---:|---:|---:|---:|---:|
+| as written | 4 | 1328.2 | 328.25 | 78.25 | 15.75 |
+| as written | 8 | 1142.6 | 142.61 | 17.61 | 17.61 |
+| as written | 16 | 1066.7 | 66.66 | 66.66 | 4.16 |
+| as written | 32 | 1032.3 | 32.26 | 32.26 | 1.01 |
+| as written | 64 | 1015.9 | 15.87 | 15.87 | 0.25 |
+| as written | 128 | 1007.9 | 7.87 | 7.87 | 7.87 |
+| as written | 256 | 1003.9 | 3.92 | 3.92 | 3.92 |
+| clang aarch64 | 4 | 1578.2 | 328.25 | 140.75 | 15.75 |
+| clang aarch64 | 8 | 1267.6 | 142.61 | 17.61 | 17.61 |
+| clang aarch64 | 16 | 316.7 | 4.16 | 4.16 | 4.16 |
+| clang aarch64 | 32 | 188.5 | 63.51 | 1.01 | 1.01 |
+| clang aarch64 | 64 | 125.2 | 15.87 | 0.25 | 0.25 |
+| clang aarch64 | 128 | 93.8 | 7.87 | 0.06 | 0.06 |
+| clang aarch64 | 256 | 78.1 | 3.92 | 0.02 | 0.02 |
