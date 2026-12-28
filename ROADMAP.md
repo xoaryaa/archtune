@@ -25,7 +25,9 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 
 - [x] MESI coherence for multithreaded matmul, including false sharing on C
 - [ ] threaded matmul in `src/`, timed on the M4 split by rows vs cyclic columns (needs the M4)
-- [ ] interconnect model: shared bus vs crossbar vs mesh under matmul traffic
+- [x] interconnect model: shared bus vs crossbar under matmul traffic, with blocking and non-blocking L1s
+- [ ] mesh interconnect: hop latency and link contention at 16 cores, next to the bus and crossbar
+- [ ] directory coherence for the crossbar: forwarded misses and invalidation messages under false sharing
 - [ ] shared memory bandwidth contention between a CPU and a GPU client
 
 ## GPU

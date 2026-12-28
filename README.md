@@ -15,7 +15,7 @@ The main thing I've learned is that performance is much less predictable than "b
 
 ```text
 src/matmul.cpp            CPU tiled matmul (512×512, fp32)
-cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, with L1 prefetchers, branch predictors and an energy model on top
+cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, with L1 prefetchers, branch predictors, a bus and crossbar to L2, and an energy model on top
 cuda/matmul_gpu.cu        10 CUDA GEMM kernels + cuBLAS baseline and correctness checks
 cuda/smem_layout.hpp      shared-memory padding, used by the kernels and by gpu_model/
 cuda/Makefile             build (ARCH=native, or e.g. sm_75 for a T4)
@@ -120,11 +120,37 @@ Simulated L1 misses per 1000 FMA, summed over the four cores:
 - **The same split also wastes three quarters of every B line.** Leaving coherence out, cyclic tile 8 still has 4× the misses of rows (2,162,688 vs 540,672), because each core fetches whole lines of B and uses 8 of their 32 floats.
 - **From tile 32 up, a tile covers whole lines,** and the cyclic split is as good as the block one. So on more than one core, either split by rows or keep column tiles at least one cache line wide.
 
-The model counts misses and bus transactions, not time, so it can't say how many milliseconds false sharing would cost. Apple doesn't document its coherence protocol, and MESI on a bus is the textbook stand-in for it.
+The model counts misses and bus transactions, not time. The next section adds cycles, but not milliseconds. Apple doesn't document its coherence protocol, and MESI on a bus is the textbook stand-in for it.
 
 ```bash
 cd cpu_model
 ./coherence_sweep 512 4      # N, cores; add 1 for element-by-element interleaving
+```
+
+### Getting the misses to L2: bus or crossbar
+
+The coherence model has no time in it. `cpu_model/interconnect.hpp` adds some: each core runs its part of the loop nest at a fixed number of FMAs per cycle, and every L1 miss has to reach a shared L2 with 8 banks and come back. It compares three fabrics. On an ideal one every fetch takes 21 cycles (1 to send, 16 in the L2, 4 for a 128-byte line at 32 bytes per cycle). On a split-transaction bus, all requests, lines and writebacks share one set of wires. A crossbar gives each bank its own input and each core its own return port. A core can have 1 miss in flight (a blocking L1) or 8.
+
+Simulated cycles over FMA time (1.00 means the misses cost nothing), 4 cores split by rows, 16 FMA per cycle per core:
+
+| tile | misses per 1000 FMA | 1 miss in flight: ideal | bus | crossbar | 8 in flight: ideal | bus | crossbar |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 4.03 | 2.35 | 2.62 | 2.36 | 1.14 | 1.40 | 1.14 |
+| 16 | 2.08 | 1.70 | 1.80 | 1.70 | 1.05 | 1.12 | 1.08 |
+| 64 | 8.78 | 3.95 | 5.02 | 3.99 | 1.01 | 2.97 | 1.03 |
+| 128 | 31.74 | 11.66 | 16.79 | 11.68 | 1.46 | 10.23 | 2.03 |
+| 128, rows padded to 544 | 0.73 | 1.25 | 1.31 | 1.27 | 1.00 | 1.08 | 1.01 |
+
+- **With a blocking L1, latency costs more than the fabric.** Tile 16 takes 1.70× its FMA time even when no message ever waits, and the bus adds 6% on top of that. Four cores with one miss each can't keep a bus busy more than about 60% of the time, so it never saturates.
+- **With 8 misses in flight, the latency is hidden and bandwidth is what's left.** The bus then runs at its limit, 5 cycles per line for all four cores: at tile 128, 0.0317 misses per FMA × 16 FMA × 4 cores × 5 cycles = 10.2, and the run takes 10.23×. The crossbar's limit is each core's own return port, 4 cycles per line for one core's misses, which is 2.03, exactly what it takes.
+- **Padding does more than a better fabric.** Padded tile 128 on the bus (1.08×) is faster than unpadded tile 128 on the crossbar (2.03×). Conflict misses are what make the fabric matter at all. At 1 FMA per cycle, the bus is never more than 1% slower than the crossbar on a rows split.
+- **False sharing does cost time.** At 1 FMA per cycle with a blocking L1, dealing out tile-8 columns one at a time takes 3.96× its FMA time on the ideal fabric (4.65× on the bus), against 1.08× for the rows split. Past that, the comparison breaks down. Timing changes how the cores interleave, and with it the misses: with 8 in flight, the same split has 141 misses per 1000 FMA on the ideal fabric and 32 on the bus.
+
+The fabric numbers (32-byte ports, a 16-cycle L2, 8 banks) are my choices, not Apple's, so this compares fabrics, not an M4. Not modelled: the directory a real crossbar needs for coherence (forwarded misses and invalidations cost nothing here, which flatters it under false sharing), DRAM, and the core pipeline (an L1 hit costs nothing beyond its FMA). With 8 in flight a core never waits for the line it just missed on, so that column is optimistic.
+
+```bash
+cd cpu_model
+./interconnect_sweep 512 8   # N, misses in flight; then L2 latency, bytes per cycle. About 90 s
 ```
 
 ### Where the energy goes

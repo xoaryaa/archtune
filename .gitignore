@@ -18,4 +18,6 @@ cpu_model/prefetch_sweep
 cpu_model/test_prefetch
 cpu_model/branch_sweep
 cpu_model/test_bpred
+cpu_model/interconnect_sweep
+cpu_model/test_interconnect
 cpu_model/matmul_aarch64.s

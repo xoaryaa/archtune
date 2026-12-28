@@ -1,7 +1,7 @@
 CXX ?= c++
 CXXFLAGS = -O3 -std=c++17 -Wall -Wextra
 
-all: tile_sweep coherence_sweep energy_sweep prefetch_sweep branch_sweep
+all: tile_sweep coherence_sweep energy_sweep prefetch_sweep branch_sweep interconnect_sweep
 
 tile_sweep: tile_sweep.cpp matmul_trace.hpp cache_sim.hpp
 	$(CXX) $(CXXFLAGS) -o $@ $<
@@ -33,16 +33,23 @@ branch_sweep: branch_sweep.cpp bpred.hpp branch_trace.hpp
 test_bpred: test_bpred.cpp bpred.hpp branch_trace.hpp
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
-test: test_cache_sim test_mesi test_energy test_prefetch test_bpred
+interconnect_sweep: interconnect_sweep.cpp interconnect.hpp parallel_trace.hpp mesi.hpp matmul_trace.hpp cache_sim.hpp
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
+test_interconnect: test_interconnect.cpp interconnect.hpp parallel_trace.hpp mesi.hpp matmul_trace.hpp cache_sim.hpp
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
+test: test_cache_sim test_mesi test_energy test_prefetch test_bpred test_interconnect
 	./test_cache_sim
 	./test_mesi
 	./test_energy
 	./test_prefetch
 	./test_bpred
+	./test_interconnect
 
 # Regenerate the tables quoted in the README. The element-by-element
-# coherence run takes a few minutes.
-results: tile_sweep coherence_sweep energy_sweep prefetch_sweep branch_sweep
+# coherence run takes a few minutes, the interconnect runs about 90 s each.
+results: tile_sweep coherence_sweep energy_sweep prefetch_sweep branch_sweep interconnect_sweep
 	mkdir -p results
 	./tile_sweep 512 512 > results/m4_n512_ld512.txt
 	./tile_sweep 512 544 > results/m4_n512_ld544.txt
@@ -54,6 +61,8 @@ results: tile_sweep coherence_sweep energy_sweep prefetch_sweep branch_sweep
 	./prefetch_sweep 512 512 > results/prefetch_n512.txt
 	./prefetch_sweep 512 544 > results/prefetch_n512_ld544.txt
 	./branch_sweep 512 > results/branch_n512.txt
+	./interconnect_sweep 512 1 > results/interconnect_n512_mshr1.txt
+	./interconnect_sweep 512 8 > results/interconnect_n512_mshr8.txt
 
 # The j loop as clang compiles src/matmul.cpp for an Apple core, which
 # is what branch_trace.hpp follows. Needs clang and the aarch64 C++
@@ -70,6 +79,6 @@ asm:
 	     END { for (i = 1; i <= n; i++) { t = order[i]; printf "tile %3s: %2d fmla, %d fmadd, %d checks n < 16\n", t, v[t], s[t], g[t] } }' matmul_aarch64.s
 
 clean:
-	rm -f tile_sweep test_cache_sim coherence_sweep test_mesi energy_sweep test_energy prefetch_sweep test_prefetch branch_sweep test_bpred matmul_aarch64.s
+	rm -f tile_sweep test_cache_sim coherence_sweep test_mesi energy_sweep test_energy prefetch_sweep test_prefetch branch_sweep test_bpred interconnect_sweep test_interconnect matmul_aarch64.s
 
 .PHONY: all test results asm clean
