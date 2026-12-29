@@ -209,7 +209,8 @@ inline Traffic grid_traffic(const Kernel& k, unsigned N, unsigned sms, unsigned 
 }
 
 // Blocks one SM can hold at once, from the launch shape alone
-// (registers are left out; none of these kernels is limited by them).
+// (registers are left out here; t4_resident_blocks in roofline.hpp adds
+// them, and on sm_75 they hold regtile to 1 block per SM).
 inline unsigned resident_blocks(const Kernel& k, unsigned max_threads, unsigned max_blocks,
                                 unsigned smem_per_sm) {
     unsigned n = std::min(max_blocks, max_threads / k.threads);

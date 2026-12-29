@@ -1,0 +1,8 @@
+138 void matmul_regtile<128, 128, 8, 8, 8, 4>(float const*, float const*, float*, int)
+131 void matmul_regtile<128, 128, 8, 8, 8, 0>(float const*, float const*, float*, int)
+42 void matmul_smem<32>(float const*, float const*, float*, int)
+39 void matmul_smem<16>(float const*, float const*, float*, int)
+38 void matmul_smem<8>(float const*, float const*, float*, int)
+49 matmul_smem_rt(float const*, float const*, float*, int)
+49 matmul_naive(float const*, float const*, float*, int)
+49 matmul_naive_uncoalesced(float const*, float const*, float*, int)

@@ -23,7 +23,7 @@ cuda/profile.sh           Nsight Compute report + metrics CSV per kernel
 cuda/sim/run_sim.sh       run kernels on GPGPU-Sim inside the Accel-Sim container
 cuda/sim/parse_sim.py     turn simulator logs into a table
 cuda/sim/out/             raw simulator logs (RTX 2060 and V100 configs)
-gpu_model/                shared-memory bank conflict and global-memory coalescing models, checked against the simulator logs
+gpu_model/                shared-memory bank conflict and global-memory coalescing models, checked against the simulator logs, and a T4 roofline from the measured times
 rtl/                      SystemVerilog int8 multiply-accumulate unit, a 4×4 systolic array built from it, and their testbenches
 ```
 
@@ -385,6 +385,35 @@ cd gpu_model
 ./global_traffic ../cuda/sim/out   # comparison with the logs, then the N=4096 table
 ```
 
+### Roofline: is any kernel memory-bound?
+
+`gpu_model/roofline.cpp` takes the measured T4 medians and works out how long each kernel would take at the T4's peak rates: FMAs at 8.14 TFLOP/s (1590 MHz boost), DRAM at 320 GB/s, and shared memory at one bank access per SM per cycle, using the load widths ptxas picked. DRAM traffic depends on how much blocks share through the 4 MB L2, so it comes as two estimates. With no sharing, every block reads its own rows of A and columns of B from DRAM. With waves, all the blocks resident at once share everything they read, and nothing carries over to the next wave. How many blocks fit on an SM comes from ptxas's register counts.
+
+N=4096, milliseconds at peak rate (modelled) against the measured median:
+
+| kernel | measured | FMA | DRAM, waves – no sharing | shared memory | measured / largest | DRAM bandwidth that implies |
+|---|---:|---:|---:|---:|---:|---:|
+| naive_uncoalesced | 2,226.7 | 16.9 | 27.9 – 53.9 | 0 | 41.3 | 1–2% |
+| naive | 297.5 | 16.9 | 27.9 – 53.9 | 0 | 5.5 | 9–18% |
+| smem8 | 482.1 | 16.9 | 86.5 – 215.0 | 50.6 | 2.2 | 18–45% |
+| smem32 | 173.0 | 16.9 | 27.9 – 53.9 | 44.3 | 3.2 | 16–31% |
+| smem_rt32 | 237.7 | 16.9 | 27.9 – 53.9 | 69.6 | 3.4 | 12–23% |
+| regtile | 47.7 | 16.9 | 5.9 – 13.6 | 6.9 | 2.8 | 12–29% |
+
+- **On the roofline they look memory-bound, but none of them is.** Every kernel except `regtile` sits left of the ridge at 25.4 FLOP per DRAM byte: a 32-wide tile does 8 FLOP per byte if blocks share nothing, an 8-wide one 2. That only says DRAM could limit them. Even with no sharing at all, the most any of them would use is 45% of DRAM bandwidth (`smem8`), and every kernel takes at least 2.2× as long as its largest ceiling. What holds them back isn't on the roofline: latency, barriers and instruction issue. The two stall counters in the `smem32` profile point the same way, waiting on global loads and at `__syncthreads()`.
+- **The measured DRAM bytes land between the two estimates.** Nsight counted 1.63 GB read from DRAM for `smem32` at N=2048. The model puts it between 1.11 GB (waves) and 2.15 GB (no sharing), so the L2 caught about half of what the blocks could have shared. Reading each matrix once would be 0.034 GB, 49× less.
+- **The timings prove `naive` gets its reuse on chip.** If every L1 load sector came from DRAM, `naive` would need 344 GB in 297 ms, 3.6× what 320 GB/s delivers in that time, so at least 72% of them must have hit in L1 or L2 (69% for `naive_uncoalesced`). The 41× gap of `naive_uncoalesced` is in requests, 16.5 line lookups per warp instruction, and no roof here counts those.
+- **Shared memory is the nearest roof for the tiled kernels, and it's still far off.** `smem32` needs 1.31 bank cycles per warp FMA, so its banks alone take 2.6× the FMA time, but they would be busy only 26% of the measured time. `smem_rt32` needs 2.06 cycles, because its loads are one word wide.
+- **`regtile` runs one block per SM on the T4 as well, for a different reason.** ptxas gives it 131 registers per thread, so an SM holds 8 of its warps (25% occupancy), where threads alone would allow 32. In the simulator it was 25% because the grid was too small. Its highest roof is FMA, and it reaches 35% of it (cuBLAS 48.5%). With 2 warps per scheduler, hiding latency is up to the instructions inside each warp. The model can't say whether that is what limits it. A profile can.
+
+The peaks are datasheet numbers, not measured, and the T4's clock during the timed runs wasn't recorded. If it ran below 1590 MHz, every SM-side share above is larger. Not modelled: instruction issue, latency, the L1's and the L2's own bandwidth, and the order in which blocks are dispatched (I assumed blockIdx order). The register counts come from nvcc 12.0 for sm_75. For `smem32` that gives 42, the same as the Nsight profile of the binary that ran.
+
+```bash
+cd gpu_model
+./roofline ../cuda/results/t4     # all kernels, also in results/roofline_t4.txt
+make regs                         # registers per thread (needs nvcc, not a GPU)
+```
+
 ---
 
 ## 6. In hardware: an int8 MAC and a systolic array
@@ -438,6 +467,7 @@ make results                 # regenerate results/*.txt
 ## 7. Next steps
 
 - **regtile:** run `regtile_pad` on the T4 and profile both versions with Nsight, to check the prediction that bank conflicts cost little there.
+- **regtile occupancy:** profile `regtile` on the T4 for achieved occupancy and stall reasons, to see whether 8 warps per SM is what holds it at 35% of peak.
 - **naive vs small tiles:** profile `naive`, `smem8` and `smem16` on the T4 and compare their L1 requests and L2 traffic with the coalescing model, to see which one limits each kernel.
 - **CPU conflict misses:** time the matmul on the M4 with padded rows, to check the cache model's prediction for tiles 64 and 128.
 - **CPU threads:** time a 4-thread matmul on the M4, split by rows and by cyclic columns, to check the false-sharing prediction.
