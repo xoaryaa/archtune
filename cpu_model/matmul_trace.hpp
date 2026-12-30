@@ -22,13 +22,19 @@
 // cache as one weighted access per array, which gives the same
 // miss counts as going element by element (checked in the tests).
 //
-// `ld` is the allocated row length in floats. ld = N is what
+// `ld` is the allocated row length in elements. ld = N is what
 // src/matmul.cpp does, ld > N pads every row.
+//
+// The traces take any layout with a(), b(), c() and the element
+// sizes below; int8.hpp has one with 1-byte A and B.
 // ============================================================
 
 struct MatmulLayout {
     std::uint64_t N;
     std::uint64_t ld;
+
+    static constexpr std::uint64_t ab_bytes = 4;  // element of A and B
+    static constexpr std::uint64_t c_bytes = 4;   // element of C
 
     std::uint64_t bytes() const {
         // Large allocations start on a page boundary (16 KB on macOS).
@@ -52,8 +58,8 @@ inline void touch(Cache& c, Site, std::uint64_t addr, bool write,
 
 // `max_run` caps how many j iterations are grouped. 1 = element by element.
 // L1 is a Cache, or anything with config() and a touch() overload.
-template <class L1>
-void trace_matmul(L1& l1, MatmulLayout m, std::uint64_t tile,
+template <class L1, class Layout = MatmulLayout>
+void trace_matmul(L1& l1, Layout m, std::uint64_t tile,
                   std::uint64_t max_run = UINT64_MAX) {
     const std::uint64_t N = m.N;
     const std::uint64_t line = l1.config().line_bytes;
@@ -72,8 +78,8 @@ void trace_matmul(L1& l1, MatmulLayout m, std::uint64_t tile,
             std::uint64_t j = jj;
             while (j < j_end) {
                 // Stop at whichever of B or C reaches its line end first.
-                const std::uint64_t left_b = (line - m.b(k, j) % line) / 4;
-                const std::uint64_t left_c = (line - m.c(i, j) % line) / 4;
+                const std::uint64_t left_b = (line - m.b(k, j) % line) / m.ab_bytes;
+                const std::uint64_t left_c = (line - m.c(i, j) % line) / m.c_bytes;
                 const std::uint64_t run =
                     std::min({left_b, left_c, j_end - j, max_run});
 
@@ -98,15 +104,15 @@ void trace_matmul(L1& l1, MatmulLayout m, std::uint64_t tile,
 }
 
 
-// `words` consecutive floats from `addr`, split where they cross a
-// line, each piece sent as one weighted access.
+// `words` consecutive elements of `elem` bytes from `addr`, split
+// where they cross a line, each piece sent as one weighted access.
 inline void access_words(Cache& l1, std::uint64_t addr, std::uint64_t words,
-                         bool write) {
+                         bool write, std::uint64_t elem = 4) {
     const std::uint64_t line = l1.config().line_bytes;
     while (words > 0) {
-        const std::uint64_t run = std::min(words, (line - addr % line) / 4);
+        const std::uint64_t run = std::min(words, (line - addr % line) / elem);
         l1.access(addr, write, run);
-        addr += run * 4;
+        addr += run * elem;
         words -= run;
     }
 }
@@ -128,7 +134,8 @@ inline void access_words(Cache& l1, std::uint64_t addr, std::uint64_t words,
 // the i-k-j loop, which loads and stores C on every FMA.
 // ============================================================
 
-inline void trace_matmul_regblock(Cache& l1, MatmulLayout m, std::uint64_t tile,
+template <class Layout = MatmulLayout>
+void trace_matmul_regblock(Cache& l1, Layout m, std::uint64_t tile,
                                   std::uint64_t mr, std::uint64_t nr) {
     const std::uint64_t N = m.N;
     if (tile == 0 || mr == 0 || nr == 0 || N % tile || tile % mr || tile % nr) {
@@ -140,13 +147,15 @@ inline void trace_matmul_regblock(Cache& l1, MatmulLayout m, std::uint64_t tile,
     for (std::uint64_t jj = 0; jj < N; jj += tile)
     for (std::uint64_t i = ii; i < ii + tile; i += mr)
     for (std::uint64_t j = jj; j < jj + tile; j += nr) {
-        for (std::uint64_t r = 0; r < mr; r++) access_words(l1, m.c(i + r, j), nr, false);
+        for (std::uint64_t r = 0; r < mr; r++)
+            access_words(l1, m.c(i + r, j), nr, false, m.c_bytes);
 
         for (std::uint64_t k = kk; k < kk + tile; k++) {
             for (std::uint64_t r = 0; r < mr; r++) l1.access(m.a(i + r, k), false);
-            access_words(l1, m.b(k, j), nr, false);
+            access_words(l1, m.b(k, j), nr, false, m.ab_bytes);
         }
 
-        for (std::uint64_t r = 0; r < mr; r++) access_words(l1, m.c(i + r, j), nr, true);
+        for (std::uint64_t r = 0; r < mr; r++)
+            access_words(l1, m.c(i + r, j), nr, true, m.c_bytes);
     }
 }

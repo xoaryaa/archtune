@@ -15,7 +15,7 @@ The main thing I've learned is that performance is much less predictable than "b
 
 ```text
 src/matmul.cpp            CPU tiled matmul (512×512, fp32)
-cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, with L1 prefetchers, branch predictors, a bus and crossbar to L2, and an energy model on top
+cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, with L1 prefetchers, branch predictors, a bus and crossbar to L2, and an energy model on top, for fp32 and int8
 cuda/matmul_gpu.cu        10 CUDA GEMM kernels + cuBLAS baseline and correctness checks
 cuda/smem_layout.hpp      shared-memory padding, used by the kernels and by gpu_model/
 cuda/Makefile             build (ARCH=native, or e.g. sm_75 for a T4)
@@ -181,6 +181,42 @@ DRAM is the same 7.8 pJ per FMA everywhere, because at N=512 every line is read 
 ```bash
 cd cpu_model
 ./energy_sweep 512 544       # N, row length; then L2 and DRAM pJ per 64 bits to override
+```
+
+### INT8 instead of fp32
+
+`cpu_model/int8.hpp` runs the same matmul through int8: A and B are rounded to [-127, 127] with one fp32 scale per tensor, or one per row of A and column of B, the products are summed exactly in int32, and C is scaled back. For the energy model A and B are stored as bytes, C as the int32 sums, and an int8 MAC costs 0.3 pJ (Horowitz's 8-bit multiply and 32-bit add) instead of 4.6.
+
+Error against an fp64 product at N=512, relative (Frobenius), computed:
+
+| data | fp32 | int8, one scale | int8, per row / column |
+|---|---:|---:|---:|
+| all ones (what `src/matmul.cpp` uses) | 0 | 0 | 0 |
+| uniform in [-1, 1) | 4.1e-7 | 0.56% | 0.55% |
+| normal | 4.1e-7 | 1.56% | 1.05% |
+| normal, 8 rows of A ×20 | 4.1e-7 | 6.26% | 1.04% |
+| normal, 8 columns of A ×20 | 4.3e-7 | 6.37% | 3.25% |
+
+Modelled pJ per multiply-add, same caches as above:
+
+| loop | tile | fp32 | int8 | fp32 / int8 | int8 L1 part |
+|---|---:|---:|---:|---:|---:|
+| i-k-j | 16 | 101.6 | 63.4 | 1.6× | 45.3 |
+| i-k-j | 128 | 316.5 | 62.9 | 5.0× | 45.0 |
+| i-k-j, rows padded to 544 | 128 | 92.0 | 63.3 | 1.5× | 45.0 |
+| 8×8 in registers | 32 | 42.8 | 15.1 | 2.8× | 2.5 |
+| 8×8 in registers, rows padded | 128 | 32.3 | 15.9 | 2.0× | 1.6 |
+
+- **The arithmetic gets 15× cheaper, the loop only 1.6×.** The i-k-j loop still loads and stores a 32-bit C on every MAC, so L1 only drops from 61 to 45 pJ and becomes 71% of the total. DRAM traffic drops from 4.0 to 2.5 MB, not 4×, because C is 1 MB read and 1 MB written back either way. C has to stay 32-bit until the last k tile.
+- **Register blocking matters more with int8.** With the 8×8 block in registers int8 reaches 15.1 pJ, half the best fp32 loop. Of that only 0.3 pJ is the MAC, so moving data costs 49× the arithmetic, against 8× for fp32 at the same tile. It is the same reason the systolic array keeps C inside the PEs.
+- **Smaller elements remove the conflict misses.** An int8 row of B is 512 bytes, so the rows that share sets are 32 apart instead of 8, and an unpadded 128-wide tile has 0.02 conflict misses per 1000 MACs against 31 for fp32. Int8 doesn't need the padding.
+- **Scales only help along the dimensions that aren't summed.** A per-row scale isolates rows with outliers (6.3% → 1.0%), but outlier columns of A lie along k, inside the sum, so every row's scale is set by them and the error stays 3× that of plain normal data. Fixing that needs a scale inside the sum, or the outlier columns kept in higher precision.
+
+The data are random with a fixed seed, so the errors are computed, not measured on any real network's weights. The energy figures have the same 45 nm caveats as the fp32 ones, and leave out quantizing A and B (O(N²) work) and dot-product instructions that add four products before touching the sum. Nothing here was timed.
+
+```bash
+cd cpu_model
+./int8_sweep 512 544         # N, row length; about 10 s
 ```
 
 ### Branches

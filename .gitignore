@@ -23,3 +23,5 @@ cpu_model/test_interconnect
 cpu_model/matmul_aarch64.s
 gpu_model/roofline
 gpu_model/test_roofline
+cpu_model/int8_sweep
+cpu_model/test_int8

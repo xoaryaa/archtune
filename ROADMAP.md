@@ -47,9 +47,10 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 - [ ] weight-stationary version of the array: SRAM reads and writes per MAC against output-stationary for the N=512 matmul
 - [ ] direct-mapped cache controller FSM, checked against the cache model
 - [ ] functional coverage and a regression script for all testbenches
+- [ ] int8 dot-product unit (four products per accumulator update, like `sdot`) against the MAC: adder tree, and accumulator reads and writes per product
 
 ## Power and performance
 
 - [x] energy per FMA: register, L1, L2 and DRAM access counts from the cache model
 - [ ] DVFS model: best frequency for a memory-bound vs a compute-bound kernel
-- [ ] INT8 matmul: accuracy, bandwidth and energy against fp32
+- [x] INT8 matmul: accuracy, bandwidth and energy against fp32
