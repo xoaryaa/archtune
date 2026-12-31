@@ -15,7 +15,7 @@ The main thing I've learned is that performance is much less predictable than "b
 
 ```text
 src/matmul.cpp            CPU tiled matmul (512×512, fp32)
-cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, with L1 prefetchers, branch predictors, a bus and crossbar to L2, and an energy model on top, for fp32 and int8
+cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, with L1 prefetchers, TLBs, branch predictors, a bus and crossbar to L2, and an energy model on top, for fp32 and int8
 cuda/matmul_gpu.cu        10 CUDA GEMM kernels + cuBLAS baseline and correctness checks
 cuda/smem_layout.hpp      shared-memory padding, used by the kernels and by gpu_model/
 cuda/Makefile             build (ARCH=native, or e.g. sm_75 for a T4)
@@ -244,6 +244,31 @@ The model counts mispredicts, not cycles. Apple doesn't document the M4's predic
 cd cpu_model
 ./branch_sweep 512           # N; takes under a minute
 make asm                     # the compiled j loop (needs clang and the aarch64 C++ headers)
+```
+
+### Address translation
+
+Every load and store also needs its address translated, so I checked whether the TLB could explain any of the timings. `cpu_model/tlb.hpp` puts a two-level TLB and a radix page-table walker in front of the L1 model, for 4 KB pages (4 levels), 16 KB pages (4 levels, what macOS uses on Apple silicon) and 2 MB pages (3 levels). The walker reads one 8-byte PTE per level from the L2, with no page-walk cache. Apple doesn't document the M4's TLBs, so the 128-entry 4-way L1 DTLB and 2048-entry 8-way L2 TLB are stand-ins. Simulated L1 DTLB misses per 1000 FMA:
+
+| tile | N=512, 4 KB pages | N=512, 16 KB | N=1024, 4 KB | N=1024, 16 KB |
+|---:|---:|---:|---:|---:|
+| 4 | 0.248 | 0.001 | 0.246 | 0.062 |
+| 8 | 0.126 | 0.001 | 0.124 | 0.031 |
+| 16 | 0.065 | 0.001 | 0.063 | 0.016 |
+| 64 | 0.019 | 0.001 | 0.504 | 0.004 |
+| 128 | 0.069 | 0.001 | 0.618 | 0.002 |
+| 256 | 0.110 | 0.001 | 3.937 | 0.009 |
+
+- **With 16 KB pages, translation is not a factor at N=512.** The three matrices are 192 pages, and the only L1 DTLB misses are the first touch of each one: 0.001 per 1000 FMA, against 2 to 32 L1D misses. So the TLB is not what makes tile 16 slower than tile 8, or tiles 64 and 128 the slowest.
+- **With 4 KB pages, small tiles would stream B through the TLB.** B alone is 256 pages of 4 KB, twice the 512 KB the L1 DTLB can map, and every row of tiles walks across all of it. Up to tile 64, the misses halve each time the tile doubles.
+- **At N=1024 with 4 KB pages, tile 256 misses on every row of B.** A row is then exactly one page, so a 256-row B tile needs 256 entries and the L1 DTLB has 128: 3.94 misses per 1000 FMA, about one per (i, k). 16 KB pages bring that down to 0.009.
+- **Every page walk was a cold one.** Even at N=1024 with 4 KB pages, 3,072 pages and more than the L2 TLB holds, the pages a tile block uses fit in the L2 TLB, which catches all the L1 DTLB misses. The walks themselves are cheap: 16 leaf PTEs share a 128-byte line, so at N=512 the 768 walks of 4 levels make 51 PTE reads that miss the L2. 2 MB pages leave nothing to miss beyond the first touch of 2 pages (6 at N=1024).
+
+The model treats virtual addresses as physical, so its L1D misses are exactly the ones above. It counts misses, not cycles, and has no misses in flight.
+
+```bash
+cd cpu_model
+./tlb_sweep 512              # N, row length, then L1 DTLB entries, ways, L2 TLB entries, ways
 ```
 
 ### Build and run

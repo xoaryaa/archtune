@@ -8,7 +8,8 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 - [ ] pack the B tile into a contiguous buffer, in the model and in `src/`, and compare with row padding
 - [x] stride and next-line prefetchers: coverage, accuracy, and which tile sizes they help
 - [ ] prefetch timeliness: issue-to-use distance against L2 latency, once the core model has time in it
-- [ ] TLB and page-table walk model: 4 KB vs 16 KB vs 2 MB pages
+- [x] TLB and page-table walk model: 4 KB vs 16 KB vs 2 MB pages
+- [ ] virtually indexed L1: why a 128 KB 8-way L1D needs 16 KB pages to avoid aliases, and what it costs with 4 KB pages
 - [ ] replacement policies: LRU vs tree-PLRU vs RRIP
 - [ ] DRAM model: banks, row-buffer hits, open vs closed page
 
