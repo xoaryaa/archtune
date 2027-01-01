@@ -46,7 +46,8 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 - [ ] parameterized synchronous FIFO with assertions and randomized stimulus
 - [x] 4x4 systolic array, checked bit-exact against a C++ golden model
 - [ ] weight-stationary version of the array: SRAM reads and writes per MAC against output-stationary for the N=512 matmul
-- [ ] direct-mapped cache controller FSM, checked against the cache model
+- [x] direct-mapped cache controller FSM, checked against the cache model
+- [ ] 2-way version of the controller with a hit-under-miss MSHR: how many of the matmul's miss cycles it hides
 - [ ] functional coverage and a regression script for all testbenches
 - [ ] int8 dot-product unit (four products per accumulator update, like `sdot`) against the MAC: adder tree, and accumulator reads and writes per product
 

@@ -1,0 +1,11 @@
+dm_cache, 64 sets x 16 B lines = 1024 B, test = full
+  tiled matmul, memory latency 20 cycles, simulated:
+  N = 32, ld = 32, tile =  4 | 14380 misses (70.9% conflict), 6384 write-backs, 17.00 cycles per FMA | 8-way:  4352 misses, 1682 write-backs
+  N = 32, ld = 32, tile =  8 | 13060 misses (81.3% conflict), 5768 write-backs, 15.59 cycles per FMA | 8-way:  9844 misses, 1016 write-backs
+  N = 32, ld = 32, tile = 16 | 17928 misses (48.6% conflict), 5376 write-backs, 18.54 cycles per FMA | 8-way:  9216 misses,  504 write-backs
+  N = 32, ld = 32, tile = 32 | 17476 misses (50.2% conflict), 5180 write-backs, 18.08 cycles per FMA | 8-way:  8704 misses,  248 write-backs
+  N = 32, ld = 36, tile =  4 |  7926 misses (52.4% conflict), 3166 write-backs, 10.60 cycles per FMA | 8-way:  3756 misses, 1423 write-backs
+  N = 32, ld = 36, tile =  8 |  8135 misses (69.6% conflict), 3019 write-backs, 10.52 cycles per FMA | 8-way:  2556 misses, 1006 write-backs
+  N = 32, ld = 36, tile = 16 | 11724 misses (33.3% conflict), 2840 write-backs, 12.75 cycles per FMA | 8-way:  7724 misses,  508 write-backs
+  N = 32, ld = 36, tile = 32 | 12885 misses (32.4% conflict), 2893 write-backs, 13.54 cycles per FMA | 8-way:  8704 misses,  248 write-backs
+  890269 results checked, 0 coverage bins missed, 0 errors

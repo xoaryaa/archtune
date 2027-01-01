@@ -1,0 +1,15 @@
+runs that fail, out of 10 seeds
+
+| bug | uniform | full |
+|---|---:|---:|
+| none (correct design) | 0 | 0 |
+| a store hit doesn't set dirty | 10 | 10 |
+| a refill doesn't clear dirty | 10 | 10 |
+| a hit doesn't check the valid bit | 0 | 10 |
+| an invalid line can be written back | 10 | 10 |
+| the write-back goes to the new line's address | 10 | 10 |
+| a store hit writes word 0 of the line | 10 | 10 |
+| the index is one bit too high | 10 | 10 |
+| the refill doesn't wait for the write-back ack | 10 | 10 |
+| a new request is taken during a miss | 10 | 10 |
+| reset misses the memory-request flag | 6 | 10 |

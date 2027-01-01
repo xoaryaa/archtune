@@ -24,7 +24,7 @@ cuda/sim/run_sim.sh       run kernels on GPGPU-Sim inside the Accel-Sim containe
 cuda/sim/parse_sim.py     turn simulator logs into a table
 cuda/sim/out/             raw simulator logs (RTX 2060 and V100 configs)
 gpu_model/                shared-memory bank conflict and global-memory coalescing models, checked against the simulator logs, and a T4 roofline from the measured times
-rtl/                      SystemVerilog int8 multiply-accumulate unit, a 4×4 systolic array built from it, and their testbenches
+rtl/                      SystemVerilog int8 multiply-accumulate unit, a 4×4 systolic array built from it, a direct-mapped cache controller, and their testbenches
 ```
 
 ---
@@ -477,7 +477,7 @@ make regs                         # registers per thread (needs nvcc, not a GPU)
 
 ---
 
-## 6. In hardware: an int8 MAC and a systolic array
+## 6. In hardware: an int8 MAC, a systolic array and a cache
 
 `rtl/mac.sv` is the inner loop of the matmul as a circuit: a two-stage pipeline that takes one int8 pair per cycle and returns the int32 dot product two cycles after the last pair. Integers make this simple. The feedback loop is a single adder, so the next pair can always be added on the next cycle. An fp32 adder usually takes several cycles, which is why fast fp32 loops keep several partial sums.
 
@@ -516,9 +516,29 @@ The testbench hands every column of A and row of B to a C++ golden model through
 
 Not modelled: whatever feeds A and B at 8 bytes per cycle, backpressure, and synthesis, so again no area or clock speed.
 
+### The cache in hardware: a direct-mapped controller
+
+`rtl/dm_cache.sv` is the textbook cache FSM: compare the tag, write the old line back if it is dirty, read the new one, compare again. It is direct-mapped, write-back and write-allocate, handles one miss at a time, and hits go one per cycle. That is the policy of `cpu_model/cache_sim.hpp` with one way, and the testbench uses that model itself, through DPI, as its reference: for every access it says whether the RTL has to hit, refill, or write back first. A shadow memory checks every load and every word of every line written back, and every answer has to come on an exact cycle, while the memory model answers in 1 to 8 cycles and stalls at random.
+
+I ran the loop nest of `src/matmul.cpp` through it at N = 32, on a 1 KB cache with 16-byte lines and a memory that answers in 20 cycles. The 8-way columns are `cache_sim.hpp` on the same accesses, same size. Simulated, from `rtl/results/dm_cache.txt`:
+
+| tile | misses, ld = 32 | 8-way | cycles per FMA | misses, ld = 36 | 8-way | cycles per FMA |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4  | 14,380 | 4,352 | 17.00 | 7,926  | 3,756 | 10.60 |
+| 8  | 13,060 | 9,844 | 15.59 | 8,135  | 2,556 | 10.52 |
+| 16 | 17,928 | 9,216 | 18.54 | 11,724 | 7,724 | 12.75 |
+| 32 | 17,476 | 8,704 | 18.08 | 12,885 | 8,704 | 13.54 |
+
+- **The RTL agrees with the model on every access, and its time adds up exactly:** 1 cycle per access, 22 more per miss (compare, request, 20 cycles of memory) and 21 more per write-back. The testbench checks that sum on every run. With three accesses per FMA, about 3 cycles per FMA is the floor; the direct-mapped cache takes 10.5 to 18.5.
+- **Without ways, C turns into write-backs.** At ld = 32 a row is 128 bytes, the cache holds 8 rows, and A, B and C all start on a 16 KB page. So B[k][j] and C[i][j] share a set whenever k − i is a multiple of 8, and then every element costs two misses and a write-back of C. At tile 32 that is 5,180 write-backs against 248 with 8 ways, and at tile 4 about a quarter of all cycles. Padding rows to 36 floats shifts each row 16 bytes, one set, further along, which ends that case at N = 32: misses drop by 26–45% and cycles per FMA by 25–38%. It is the same fix as 544 in the 8-way L1 above, but here it matters at every tile.
+- **Fewer misses isn't fewer cycles, and the best tile moves with the ways.** At ld = 36, tile 4 has fewer misses than tile 8 and is still slower, because it loads A twice as often and writes back more. At ld = 32 the fewest misses are at tile 8 direct-mapped and at tile 4 with 8 ways, for the same code and data.
+- **Random traffic misses the reset bugs again.** I put 10 bugs into the controller (`make mutants`, 10 seeds each). Random loads and stores caught 8 of them every time, but never a hit that ignores the valid bit: after power-up the tags are random and never match, and only a reset in the middle of traffic leaves real tags behind. A reset that forgets the memory-request flag was caught on 6 seeds of 10. With resets during misses added, all 10 bugs are caught on every seed.
+
+Not modelled: byte stores, more than one miss in flight, SRAM read latency, and a real DRAM, which is a fixed 20 cycles here.
+
 ```bash
 cd rtl
-make test                    # lint + both testbenches at 32, 28 and 20 bits (needs Verilator 5)
+make test                    # lint + all testbenches, the MAC and array at 32, 28 and 20 bits (needs Verilator 5)
 make mutants                 # the injected bugs, takes a few minutes
 make results                 # regenerate results/*.txt
 ```

@@ -3,7 +3,7 @@
 Test the testbench: put one known bug at a time into a design and count
 how many random seeds notice it.
 
-    python3 mutants.py [mac|systolic] [seeds]      # default mac, 10 seeds
+    python3 mutants.py [mac|systolic|cache] [seeds]   # default mac, 10 seeds
 
 `uniform` is random data with every int8 value equally likely. `full` adds
 corner-heavy data, directed worst cases and resets.
@@ -66,12 +66,42 @@ SYSTOLIC_MUTANTS = [
      "for (int d = 0; d < D; d++) sr[d].valid", "for (int d = 0; d < 1; d++) sr[d].valid"),
 ]
 
+# All in dm_cache.sv.
+CACHE_MUTANTS = [
+    ("none (correct design)", "", ""),
+    ("a store hit doesn't set dirty",
+     "dirty[idx] <= 1'b1;", ""),
+    ("a refill doesn't clear dirty",
+     "dirty[idx] <= 1'b0;", ""),
+    ("a hit doesn't check the valid bit",
+     "hit  = valid[idx] && tags[idx] == tag;", "hit  = tags[idx] == tag;"),
+    ("an invalid line can be written back",
+     "valid[idx] && dirty[idx] ? WRITEBACK", "dirty[idx] ? WRITEBACK"),
+    ("the write-back goes to the new line's address",
+     "? {tags[idx], idx, OFF_W'(0)}", "? {tag, idx, OFF_W'(0)}"),
+    ("a store hit writes word 0 of the line",
+     "lines[idx][32*word +: 32] <= wdata_q;", "lines[idx][31:0] <= wdata_q;"),
+    ("the index is one bit too high",
+     "idx  = addr_q[OFF_W +: IDX_W];", "idx  = addr_q[OFF_W + 1 +: IDX_W];"),
+    ("the refill doesn't wait for the write-back ack",
+     "if (sent && mem_resp_valid) begin\n                        sent  <= 1'b0;\n"
+     "                        state <= ALLOCATE;",
+     "if (sent) begin\n                        sent  <= 1'b0;\n"
+     "                        state <= ALLOCATE;"),
+    ("a new request is taken during a miss",
+     "req_ready  = state == IDLE || done;", "req_ready  = state == IDLE || state == COMPARE;"),
+    ("reset misses the memory-request flag",
+     "valid <= '0;\n            sent  <= 1'b0;", "valid <= '0;"),
+]
+
 # design: (mutated file, testbench top, other sources, mutants)
 DESIGNS = {
     "mac": ("mac.sv", "mac_tb", ["tb/mac_tb.sv"], MAC_MUTANTS),
     "systolic": ("systolic.sv", "systolic_tb",
                  ["tb/systolic_tb.sv", "mac.sv", "tb/systolic_ref.cpp"],
                  SYSTOLIC_MUTANTS),
+    "cache": ("dm_cache.sv", "dm_cache_tb",
+              ["tb/dm_cache_tb.sv", "tb/dm_cache_ref.cpp"], CACHE_MUTANTS),
 }
 
 
