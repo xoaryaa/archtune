@@ -27,3 +27,5 @@ cpu_model/int8_sweep
 cpu_model/test_int8
 cpu_model/tlb_sweep
 cpu_model/test_tlb
+cpu_model/pipe_sweep
+cpu_model/test_pipeline

@@ -15,7 +15,7 @@ One workload, matrix multiply, followed down through the stack: CPU core, memory
 
 ## CPU core
 
-- [ ] 5-stage pipeline timing model: hazards, forwarding, load-use stalls on the matmul inner loop
+- [x] 5-stage pipeline timing model: hazards, forwarding, load-use stalls on the matmul inner loop
 - [x] branch predictors: bimodal, gshare, and a small TAGE on tiled-loop branches
 - [ ] out-of-order core model: ROB, issue width, MSHRs, and what limits the FMA loop
 - [ ] true runtime-tile version of the CPU matmul, compared with the template version in timing and assembly

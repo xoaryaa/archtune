@@ -15,7 +15,7 @@ The main thing I've learned is that performance is much less predictable than "b
 
 ```text
 src/matmul.cpp            CPU tiled matmul (512×512, fp32)
-cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, with L1 prefetchers, TLBs, branch predictors, a bus and crossbar to L2, and an energy model on top, for fp32 and int8
+cpu_model/                cache simulator that replays the CPU matmul's memory accesses, on one core and on four, with L1 prefetchers, TLBs, branch predictors, a 5-stage pipeline running clang's code, a bus and crossbar to L2, and an energy model on top, for fp32 and int8
 cuda/matmul_gpu.cu        10 CUDA GEMM kernels + cuBLAS baseline and correctness checks
 cuda/smem_layout.hpp      shared-memory padding, used by the kernels and by gpu_model/
 cuda/Makefile             build (ARCH=native, or e.g. sm_75 for a T4)
@@ -244,6 +244,30 @@ The model counts mispredicts, not cycles. Apple doesn't document the M4's predic
 cd cpu_model
 ./branch_sweep 512           # N; takes under a minute
 make asm                     # the compiled j loop (needs clang and the aarch64 C++ headers)
+```
+
+### On a simple pipeline
+
+Misses and mispredicts leave out the plainest cost, the instructions themselves. `cpu_model/pipeline.hpp` is a timing model of a classic 5-stage in-order pipeline (IF, ID, EX, MEM, WB): one instruction per cycle, forwarding, branches resolved in EX with a 2-cycle flush, and gshare from the section above. It runs the actual instructions clang 18 emits for the i, k and j loops (`cpu_model/asm/`, taken from the `make asm` output), so the load-use and FP hazards are the ones in the real code. Every access hits the L1. Simulated, per FMA, at N=512:
+
+| tile | instructions | cycles | without forwarding | FP latency 4 | predict not-taken | load-use stalls, FP 4 | FP stalls, FP 4 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 10.83 | 11.97 | 21.80 | 13.97 | 13.97 | 1.109 | 2.000 |
+| 16 | 2.64 | 2.68 | 4.45 | 2.74 | 2.81 | 0.027 | 0.062 |
+| 32 | 1.79 | 1.79 | 2.94 | 1.86 | 1.92 | 0.007 | 0.062 |
+| 64 | 1.38 | 1.39 | 2.24 | 1.45 | 1.51 | 0.002 | 0.062 |
+| 128 | 1.19 | 1.19 | 1.89 | 1.25 | 1.32 | 0.000 | 0.062 |
+
+- **On a simple core, tile 8 is by far the slowest.** Its scalar loop is 9 instructions per FMA (three loads, the `fmadd`, a store and four of loop control), and the `fmadd` waits a cycle for the last load. From tile 16 up, one vector iteration does 16 FMAs in 16 instructions, and most of what's left is the set-up for each (i, k): 24 instructions, 9 of them the run-time check that B and C don't overlap. That is why bigger tiles keep getting cheaper in this model.
+- **Four accumulators hide the FP latency, one can't.** With a 4-cycle pipelined FP unit, the vector loop's four independent `fmla` cost one stall per 16 FMAs, while the scalar loop's store waits 2 cycles for its `fmadd` on every FMA. Forwarding matters more than either: without it, tile 8 takes 21.80 cycles per FMA.
+- **The 5.06 ms I measured for tile 8 can't have come from this code.** Tile 8 runs 1,453 million instructions, so finishing in 5.06 ms needs 287 instructions per ns, more than 57 per cycle even at 5 GHz, and 7× the rate tiles 16 to 128 would need (14 to 41 per ns, `results/pipe_n512.txt`). Those times are from the first version, with N and the tile fixed in the source, so the compiler must have made far fewer instructions per FMA for tile 8 there. My guess is a fully unrolled j loop of two `fmla`. Compiling that version and running it through this model is the next step on the roadmap.
+
+The M4 is a wide out-of-order core, so these cycle counts aren't predictions for it. They are what the code asks of the simplest core that runs it. Instructions per FMA don't depend on the core, and those carry over. The model leaves out cache misses, instruction fetch, register-file write ports and the ii, kk and jj loops (about 50 instructions per tile³ FMAs), and it treats each `ldp` and `stp` as one access. The FP latency of 4 is my assumption, and integer multiplies take 1 cycle.
+
+```bash
+cd cpu_model
+./pipe_sweep 512             # N; takes under two minutes
+make jloop                   # re-extract asm/ from clang's output (same toolchain as make asm)
 ```
 
 ### Address translation

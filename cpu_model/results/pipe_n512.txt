@@ -1,0 +1,22 @@
+N = 512, 5-stage in-order pipeline, all L1 hits (simulated)
+per FMA unless marked; stalls are for the FP 4 pipeline
+
+| tile | instructions | cycles: base | no fwd | FP 4 | not-taken | stalls: load-use | FP | branch |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 13.81 | 15.41 | 26.72 | 17.41 | 17.41 | 1.438 | 2.000 | 0.156 |
+| 8 | 10.83 | 11.97 | 21.80 | 13.97 | 13.97 | 1.109 | 2.000 | 0.035 |
+| 16 | 2.64 | 2.68 | 4.45 | 2.74 | 2.81 | 0.027 | 0.062 | 0.008 |
+| 32 | 1.79 | 1.79 | 2.94 | 1.86 | 1.92 | 0.007 | 0.062 | 0.002 |
+| 64 | 1.38 | 1.39 | 2.24 | 1.45 | 1.51 | 0.002 | 0.062 | 0.000 |
+| 128 | 1.19 | 1.19 | 1.89 | 1.25 | 1.32 | 0.000 | 0.062 | 0.000 |
+| 256 | 1.09 | 1.09 | 1.73 | 1.16 | 1.22 | 0.000 | 0.062 | 0.000 |
+
+this code against the M4 times measured with the tile hard-coded
+
+| tile | measured mean (ms) | instructions (millions) | instructions per ns |
+|---:|---:|---:|---:|
+| 8 | 5.062 | 1453 | 287.1 |
+| 16 | 8.698 | 355 | 40.8 |
+| 32 | 6.728 | 240 | 35.6 |
+| 64 | 10.467 | 186 | 17.7 |
+| 128 | 11.211 | 160 | 14.2 |
